@@ -35,6 +35,14 @@ anything and save; it is kept in `~/.config/manta/settings.json` (File > Setting
 
 File > *Add Manta to the start menu* puts it (with its icon) in the Windows Start menu through WSLg.
 
+## Open and closed shell
+
+The multiplicity comes from the structure: radical dots in a Kekulex drawing (or `[O]`-style radicals in SMILES and
+MOL files) count as unpaired electrons, and an odd electron count needs at least a doublet. Under charge and
+multiplicity Manta says which it is (*Closed shell: singlet ... (RKS)* or *Open shell: doublet, 1 unpaired electron
+(UKS). Radical centre: O7.*); changing the charge keeps the multiplicity possible. Open-shell inputs get `UKS`, the
+results show <S²> against S(S+1), and DLPNO-STEOM-CCSD is blocked for open shells (closed shell only in ORCA 7).
+
 ## Approximations
 
 The Calculation panel's *Approximations* box sets, for every DFT step: the integral approximation (RIJCOSX, RIJCOSX +
@@ -51,9 +59,15 @@ memory than the machine has. Some are prevented when the inputs are written: fun
 (wB97X-D3, B97-3c, wB97M-V...) never get a second one, double hybrids always get a /C basis, and the GPU is used only in
 steps whose functional it handles correctly.
 
+## Manual viewer
+
+`orcaapp/mdview.py` renders the converted manual itself: headings, lists, tables, note and warning boxes, example
+inputs rebuilt into code blocks with one block per line, and a placeholder for each equation (the PDF's mathematics
+does not survive text conversion; the equation number points to the PDF).
+
 ## Look
 
-Inter (bundled in `orcaapp/fonts`, SIL Open Font License) at 11 pt, white panels on a light neutral ground, the Manta
+Inter (bundled in `orcaapp/fonts`, SIL Open Font License) at 12 pt (View > Larger / Smaller text, Ctrl+= / Ctrl+-, Ctrl+0 resets; remembered), white panels on a light neutral ground, the Manta
 navy as the only accent and red only for what stops a run. Spectra use a colour-blind-checked palette in a fixed order.
 The app starts straight in the main window; on the first run it saves what it detected (File > Settings to change it,
 problems show in the status bar). `./manta` runs under X11 (`QT_QPA_PLATFORM=xcb`) so WSLg shows the Manta icon on the

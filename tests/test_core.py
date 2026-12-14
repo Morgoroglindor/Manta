@@ -85,3 +85,22 @@ def test_forbidden_combinations():
     st = protocols.steps(protocols.Calc(ri='none (NoRI)'))                   # the double hybrid still gets /C
     assert 'NoRI' in st[2].text and 'AutoAux' in st[2].text
     assert 'RIJCOSX' in protocols.steps(protocols.Calc(ri='RI-JK', steom=True, tddft=False))[-1].text
+
+
+def test_open_shell():
+    tempo = structure.from_smiles('CC1(C)CCCC(C)(C)N1[O]', 'tempo')[0]
+    assert tempo.mult == 2 and tempo.is_open_shell() and 'doublet' in tempo.shell() and 'O' in tempo.shell()
+    benz = structure.from_smiles('c1ccccc1', 'benzene')[0]
+    assert benz.mult == 1 and 'Closed shell' in benz.shell()
+    c = protocols.Calc(mult=2)
+    assert all('UKS' in st.text.splitlines()[0] for st in protocols.steps(c)[1:])
+    assert 'UKS' not in protocols.steps(protocols.Calc())[1].text
+    assert protocols.blockers(protocols.Calc(mult=2, steom=True, tddft=False))      # DLPNO-STEOM: closed shell only
+    assert not protocols.blockers(protocols.Calc(mult=2))                          # UKS TDDFT is fine
+
+
+def test_manual_render():
+    from orcaapp import mdview
+    h = mdview.to_html('# **2.1 T**\n\n### ℹ **Note**\n\nUse _RIJCOSX_ .\n\n! B3LYP def2-SVP %tddft nroots 5 end * xyz 0 1')
+    assert '<h1>2.1 T</h1>' in h and '<i>RIJCOSX</i>.' in h and 'Note' in h and '<pre>' in h
+    assert '%tddft\n  nroots 5\nend' in h

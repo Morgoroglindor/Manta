@@ -177,6 +177,8 @@ def _dft_line(c, fun, basis, job='', disp=True):
             kw.append(c.dispersion)
         kw += _ri_words(c, fun)
     kw += [c.grid, c.scf_solver]
+    if c.mult > 1:
+        kw.append('UKS')                                    # open shell: unrestricted Kohn-Sham
     solv, _ = _solv_block(c)
     if solv:
         kw.append(solv)
@@ -283,6 +285,9 @@ def blockers(c, ram_mb=0):
     disp = [x for x in words if x in ('D3BJ', 'D3ZERO', 'D4', 'D3', 'D2', 'NL')]
     if disp and c.dispersion:
         out.append(f'Extra keyword {disp[0]} adds a second dispersion correction to {c.dispersion}.')
+    if c.steom and c.mult > 1:
+        out.append('DLPNO-STEOM-CCSD is only available for closed-shell molecules (manual, section 5.x STEOM): '
+                   'use TDDFT for this open-shell molecule.')
     if c.ri == 'none (NoRI)' and c.steom:
         out.append('DLPNO-STEOM-CCSD is built on RI integrals: NoRI is not possible.')
     if c.gpu and c.opt_functional.upper() in RANGE_SEPARATED and c.td_functional.upper() in RANGE_SEPARATED:
@@ -318,9 +323,10 @@ def notes(c, ram_mb=0):
     if c.gpu:
         out.append('GPU: only steps with a supported functional use RI-JK on the GPU; composite (3c) and '
                    'range-separated steps stay on the CPU with the integrals chosen above.')
-    if c.steom and c.mult > 1:
-        out.append('Open-shell STEOM uses ORCA\'s UHF variant: check the manual\'s UHF-STEOM section and the '
-                   'spin contamination before trusting it.')
+    if c.mult > 1 and (c.tddft or c.optimise):
+        out.append('Open shell (UKS): check <S²> in the results; well above S(S+1) '
+                   f'= {(c.mult - 1) / 2 * ((c.mult - 1) / 2 + 1):.2f} means spin contamination. Excited states of '
+                   'an open-shell molecule are unrestricted TDDFT states, which can be spin contaminated too.')
     if c.esd and c.opt_functional.upper() not in LIBXC:
         out.append(f'ESD with {c.opt_functional}: tested here only with B3LYP, PBE0 and CAM-B3LYP (via LibXC); ORCA may '
                    'stop asking for a LibXC functional (third derivatives).')
@@ -341,5 +347,6 @@ def notes(c, ram_mb=0):
     if c.esd and not c.optimise:
         out.append('ESD needs a true minimum: frequencies on a non-optimised geometry will have imaginary modes.')
     if c.mult > 1 and c.esd:
-        out.append('ESD is set up here for closed-shell molecules.')
+        out.append('ESD on an open-shell molecule: ORCA can do it with unrestricted TDDFT, but Manta\'s ESD settings '
+                   'were tested only on closed-shell dyes.')
     return out

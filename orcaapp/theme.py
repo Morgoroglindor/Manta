@@ -14,9 +14,11 @@ ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'assets')
 STATE_COLOURS = {                                           # job state: (text, marker); text stays readable alone
     'running': (NAVY, '#257DE0'), 'queued': (MUTED, FAINT), 'done': (GREEN, GREEN),
     'failed': (RED, RED), 'stopped': (RED, RED), 'new': (MUTED, FAINT)}
-SIZE = 11                                                   # base point size (about 15 px)
+SIZE = 12                                                   # base point size; View menu changes it
+MIN_SIZE, MAX_SIZE = 9, 20
 
-QSS = f"""
+def qss():
+    return f"""
 QMainWindow, QDialog {{ background: {BG}; }}
 QWidget {{ color: {TEXT}; font-size: {SIZE}pt; }}
 QGroupBox {{ background: {CARD}; border: 1px solid {LINE}; border-radius: 4px; margin-top: 30px;
@@ -86,6 +88,9 @@ QStatusBar QLabel#warn {{ color: {RED}; font-weight: 600; }}
 """.replace('ASSETS', ASSETS.replace(os.sep, '/'))
 
 
+QSS = qss()
+
+
 def icon():
     ic = QtGui.QIcon()
     for name, sizes in (('manta-small.svg', (16, 24, 32)), ('manta.svg', (48, 64, 128, 256))):
@@ -121,15 +126,23 @@ def load_fonts():
 FAMILY = 'Inter'
 
 
-def apply(app):
+def apply(app, size=None):
     global FAMILY
     app.setStyle('Fusion')
     FAMILY = load_fonts()
+    set_size(app, size or SIZE)
+    app.setWindowIcon(icon())
+
+
+def set_size(app, size):
+    """Changes the text size of the whole interface (the View menu)."""
+    global SIZE
+    SIZE = max(MIN_SIZE, min(MAX_SIZE, int(size)))
     f = QtGui.QFont(FAMILY, SIZE)
     f.setHintingPreference(QtGui.QFont.HintingPreference.PreferNoHinting)
     app.setFont(f)
-    app.setStyleSheet(QSS)
-    app.setWindowIcon(icon())
+    app.setStyleSheet(qss())
+    return SIZE
 
 
 def mono_font():

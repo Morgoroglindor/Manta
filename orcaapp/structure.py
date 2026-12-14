@@ -44,6 +44,35 @@ class Structure:
             sum(a.GetAtomicNum() for a in Chem.AddHs(self.mol).GetAtoms())
         return z - self.charge
 
+    def radical_sites(self):
+        if self.mol is None:
+            return []
+        return [f'{a.GetSymbol()}{a.GetIdx() + 1}' for a in self.mol.GetAtoms() if a.GetNumRadicalElectrons()]
+
+    def is_open_shell(self):
+        return self.mult > 1
+
+    def shell(self):
+        """A sentence saying whether the molecule is closed or open shell, as the calculation will treat it."""
+        e = self.electrons()
+        if self.check_spin():
+            return ''
+        sites = self.radical_sites()
+        if self.mult == 1:
+            if sites:
+                return (f'Closed shell (singlet), but the drawing has radical centres on {", ".join(sites)}: an '
+                        'open-shell singlet or diradical needs broken-symmetry DFT, which Manta does not set up.')
+            return f'Closed shell: singlet, all {e} electrons paired (restricted, RKS).'
+        names = {2: 'doublet', 3: 'triplet', 4: 'quartet', 5: 'quintet', 6: 'sextet'}
+        n = self.mult - 1
+        where = f' Radical centre{"s" if len(sites) > 1 else ""}: {", ".join(sites)}.' if sites else ''
+        return (f'Open shell: {names.get(self.mult, f"multiplicity {self.mult}")}, {n} unpaired electron'
+                f'{"s" if n > 1 else ""} (unrestricted, UKS).{where}')
+
+    @staticmethod
+    def lowest_mult(electrons):
+        return 1 if electrons % 2 == 0 else 2
+
     def check_spin(self):
         """'' or a sentence when charge and multiplicity cannot go together."""
         if (self.electrons() + self.mult - 1) % 2:

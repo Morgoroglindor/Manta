@@ -28,6 +28,7 @@ class Settings:
     nprocs: int = 1
     maxcore: int = 1000                                     # MB per process
     ram_mb: int = 0
+    font_size: int = 12                                     # interface text size (pt), View menu
 
     def orca(self):
         return os.path.join(self.orca_dir, 'orca.exe' if self.system == 'Windows' else 'orca')

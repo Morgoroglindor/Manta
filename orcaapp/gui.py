@@ -8,7 +8,7 @@ from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
 from PyQt6 import QtCore, QtGui, QtWidgets
 
-from . import manual as manual_mod, parse, protocols, runner, settings as settings_mod, structure, theme
+from . import mdview, manual as manual_mod, parse, protocols, runner, settings as settings_mod, structure, theme
 from .editor import InputEditor
 
 COLOURS = {'H': '#d9d9d9', 'C': '#404040', 'N': '#3050f8', 'O': '#ff2010', 'S': '#e0c030', 'F': '#90e050',
@@ -253,6 +253,12 @@ class MainWindow(QtWidgets.QMainWindow):
         m.addAction('Add Manta to the start menu', self.install_launcher)
         m.addSeparator()
         m.addAction('Quit', 'Ctrl+Q', self.close)
+        v = self.menuBar().addMenu('&View')
+        for text, keys, step in (('Larger text', ('Ctrl++', 'Ctrl+='), 1), ('Smaller text', ('Ctrl+-',), -1),
+                                 ('Reset text size', ('Ctrl+0',), 0)):
+            act = v.addAction(text)
+            act.setShortcuts([QtGui.QKeySequence(k) for k in keys])
+            act.triggered.connect(lambda _=False, st=step: self.change_text_size(st))
         self.timer = QtCore.QTimer(self, interval=5000, timeout=self.refresh_jobs)
         self.timer.start()
         self.apply_preset()
@@ -287,11 +293,14 @@ class MainWindow(QtWidgets.QMainWindow):
         lay.addWidget(_row('Molecule', self.mol_combo))
         lay.addWidget(self.info)
         lay.addWidget(_row('Charge', self.charge, 'Multiplicity', self.mult, None))
+        self.shell = _wrap('')
+        self.shell.setObjectName('muted')
+        lay.addWidget(self.shell)
         lay.addWidget(self.minimise)
         lay.addWidget(_row('Conformers to try', self.nconfs, None))
         lay.addWidget(_row(build, save))
         lay.addWidget(self.view, 1)
-        self.charge.valueChanged.connect(self.mark_stale)
+        self.charge.valueChanged.connect(self.charge_changed)
         self.mult.valueChanged.connect(self.mark_stale)
         # calculation options
         mid = QtWidgets.QGroupBox('Calculation')
@@ -448,6 +457,16 @@ class MainWindow(QtWidgets.QMainWindow):
         self.view.show_structure(self.mol)
         self.mark_stale()
 
+    def charge_changed(self, *_):
+        """A new charge changes the electron count: keep the multiplicity possible (singlet <-> doublet)."""
+        if self.mol is not None:
+            self.mol.charge = self.charge.value()
+            if self.mol.check_spin():
+                self.mult.blockSignals(True)
+                self.mult.setValue(structure.Structure.lowest_mult(self.mol.electrons()))
+                self.mult.blockSignals(False)
+        self.mark_stale()
+
     def show_info(self):
         m = self.mol
         txt = [f'<b>{m.formula()}</b>', f'heavy atoms: {structure.heavy_atoms(m)}']
@@ -538,6 +557,7 @@ class MainWindow(QtWidgets.QMainWindow):
             spin = self.mol.check_spin()
             if spin:
                 notes.insert(0, spin)
+            self.shell.setText(spin or self.mol.shell())
         self.check_blockers(c)
         if not self.blocked and c.nprocs * c.maxcore > settings_mod.RAM_SHARE * (self.s.ram_mb or 1e9):
             notes.append(f'{c.nprocs} x {c.maxcore} MB is more than the manual\'s 75-80 % of RAM ({self.s.ram_mb} MB): ORCA uses more than %maxcore.')
@@ -723,6 +743,11 @@ class MainWindow(QtWidgets.QMainWindow):
                 html.append(f"<br>E = {r['energy']:.6f} Eh")
             if r.get('converged') is False and r['ok']:
                 html.append(f'<br><span style="color:{theme.RED}">optimisation did not converge</span>')
+            if r.get('s2'):
+                val, ideal = r['s2']
+                bad = ideal is not None and val - ideal > 0.1
+                html.append(f"<br>&lt;S²&gt; = {val:.4f}" + (f" (ideal {ideal:.4f})" if ideal is not None else '') +
+                            (f' <span style="color:{theme.RED}">spin contaminated</span>' if bad else ''))
             if r['imaginary'] is not None:
                 html.append('<br>imaginary modes: ' + (', '.join(f'{v:.1f}' for v in r['imaginary']) or 'none'))
             if r['states']:
@@ -772,6 +797,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.man_results = QtWidgets.QListWidget()
         self.man_results.setWordWrap(True)
         self.man_results.currentItemChanged.connect(self.open_manual_hit)
+        self.man_results.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.man_results.setWordWrap(True)
         self.man_info = QtWidgets.QLabel()
         self.man_info.setObjectName('muted')
         ll.addWidget(self.man_query)
@@ -779,8 +806,7 @@ class MainWindow(QtWidgets.QMainWindow):
         ll.addWidget(self.man_results, 1)
         self.man_view = QtWidgets.QTextBrowser()
         self.man_view.setOpenExternalLinks(True)
-        self.man_view.document().setDefaultStyleSheet(
-            f'h1, h2, h3 {{ color: {theme.TEXT}; }} code {{ color: {theme.NAVY}; }} p, li {{ line-height: 150%; }}')
+        self.man_view.document().setDefaultStyleSheet(mdview.stylesheet())
         page.addWidget(left)
         page.addWidget(self.man_view)
         page.setSizes([430, 1000])
@@ -826,7 +852,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if item is None:
             return
         fn, q = item.data(QtCore.Qt.ItemDataRole.UserRole)
-        self.man_view.setMarkdown(self.manual.text(fn))
+        self.man_view.setHtml(mdview.to_html(self.manual.text(fn)))
         if q:
             self.man_view.moveCursor(QtGui.QTextCursor.MoveOperation.Start)
             words = q.split()
@@ -865,6 +891,18 @@ class MainWindow(QtWidgets.QMainWindow):
             items.insert(0, f'{running} job{"s" if running > 1 else ""} running')
         probs = self.s.problems()
         self.status.set_items(items, (probs[0] + '  (File > Settings)') if probs else '')
+
+    def change_text_size(self, step):
+        size = 12 if step == 0 else theme.SIZE + step
+        size = theme.set_size(QtWidgets.QApplication.instance(), size)
+        self.s.font_size = size
+        self.s.save()
+        self.man_view.document().setDefaultStyleSheet(mdview.stylesheet())
+        if self.man_results.currentItem():
+            self.open_manual_hit(self.man_results.currentItem())
+        self.make_preview()                                 # editors take the new monospace size
+        self.show_result()                                  # plots take the new size
+        self.status.showMessage(f'Text size {size} pt', 2500)
 
     def install_launcher(self):
         path = settings_mod.install_desktop_entry()

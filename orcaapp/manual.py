@@ -59,7 +59,8 @@ class Manual:
             score /= (1 + len(text) / 200000)                # long chapters do not win only by length
             m = phrase.search(text) or pats[0].search(text)
             a = max(0, m.start() - 120)
-            snip = re.sub(r'[#*|`\ufffd]', '', text[a:m.end() + 160])
+            snip = re.sub(r'<!--.*?-->|<[^>]+>|[#*|`\ufffd]|[ℹ⚠]\s*(Note|Warning|Important)?|-{3,}|^\s*-\s',
+                          ' ', text[a:m.end() + 160], flags=re.M)
             snip = re.sub(r'(?<![\w])_|_(?![\w])', '', snip)             # markdown _emphasis_ marks
             snip = re.sub(r'\s+', ' ', snip).strip()
             hits.append(Hit(fn, title, score, ('…' if a else '') + snip + '…', n_phrase))

@@ -100,12 +100,21 @@ def broaden(states, width_ev=0.25, lo=200, hi=800, n=600):
     return [(nm, v / top) for nm, v in pts]
 
 
+def s2(text):
+    """Last <S**2> expectation value and its ideal S(S+1), or None for closed shell."""
+    vals = re.findall(r'Expectation value of <S\*\*2>\s*:\s*([\d.]+)', text)
+    ideal = re.findall(r'Ideal value S\*\(S\+1\) for S=[\d.]+\s*:\s*([\d.]+)', text)
+    if not vals:
+        return None
+    return float(vals[-1]), (float(ideal[-1]) if ideal else None)
+
+
 def step_result(job_dir, step):
     """What one step produced, as a dict for the results table."""
     text = read(os.path.join(job_dir, step + '.out'))
     r = {'step': step, 'ran': bool(text), 'ok': terminated(text), 'error': '' if terminated(text) else error_line(text),
          'energy': final_energy(text), 'imaginary': imaginary(text), 'states': excitations(text),
-         'active': steom_active(text)}
+         'active': steom_active(text), 's2': s2(text)}
     if 'opt' in step:
         r['converged'] = opt_converged(text)
     spec = os.path.join(job_dir, step + '.spectrum')
