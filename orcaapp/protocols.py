@@ -1,0 +1,286 @@
+"""protocols.py - what to compute, as a chain of ORCA 7 inputs. A Calc says which steps to run (xTB pre-optimisation,
+DFT optimisation, frequencies, TDDFT, vibronic band, DLPNO-STEOM-CCSD) and with what; steps() turns it into inputs that
+read the geometry the step before them made. ORCA 7 details learned the hard way are built in:
+  - TDA goes in the %tddft block (ORCA 7 refuses it on the ! line);
+  - double hybrids need AutoAux; their TDDFT applies a (D) correction;
+  - ESD needs the LibXC form of the functional for the excited-state gradient, consumes (renames) the ground-state
+    Hessian file it is given, and HessFlag VG is the robust choice (AHAS gave unphysical frequencies with SMD).
+No Qt here."""
+from dataclasses import dataclass, field, replace
+
+SOLVENTS = {                                                # shown name: (ORCA CPCM/SMD name, xTB ALPB name)
+    'water': ('water', 'water'), 'methanol': ('methanol', 'methanol'), 'ethanol': ('ethanol', 'ethanol'),
+    'acetonitrile': ('acetonitrile', 'acetonitrile'), 'DMSO': ('DMSO', 'dmso'), 'acetone': ('acetone', 'acetone'),
+    'chloroform': ('chloroform', 'chcl3'), 'dichloromethane': ('CH2Cl2', 'ch2cl2'), 'THF': ('THF', 'thf'),
+    'toluene': ('toluene', 'toluene'), 'hexane': ('hexane', 'hexane'),
+}
+FUNCTIONALS = ('B3LYP', 'PBE0', 'CAM-B3LYP', 'wB97X-D3', 'wB97X', 'M06-2X', 'r2SCAN-3c', 'BP86', 'B2PLYP', 'wB2PLYP',
+               'SOS-wPBEPP86', 'PBE0-DH')
+DOUBLE_HYBRIDS = ('B2PLYP', 'WB2PLYP', 'SOS-WPBEPP86', 'PBE0-DH', 'DSD-PBEP86', 'DSD-BLYP', 'PWPB95', 'WB97X-2',
+                  'B2GP-PLYP', 'RSX-QIDH')
+COMPOSITE = ('R2SCAN-3C', 'B97-3C', 'PBEH-3C', 'HF-3C', 'WB97X-3C')
+BASES = ('def2-SVP', 'def2-TZVP', 'def2-TZVPD', 'def2-TZVPP', 'def2-QZVP', 'ma-def2-TZVP', 'aug-cc-pVDZ', 'cc-pVTZ')
+LIBXC = {'B3LYP': 'hyb_gga_xc_b3lyp5', 'PBE0': 'hyb_gga_xc_pbeh', 'CAM-B3LYP': 'hyb_gga_xc_cam_b3lyp'}
+
+
+@dataclass
+class Calc:
+    charge: int = 0
+    mult: int = 1
+    nprocs: int = 4
+    maxcore: int = 1000
+    solvent: str = 'water'                                  # '' = gas phase
+    smd: bool = True                                        # SMD (else plain CPCM)
+    xtb_preopt: bool = True
+    optimise: bool = True
+    freq: bool = False
+    tddft: bool = True
+    esd: bool = False
+    steom: bool = False
+    opt_functional: str = 'B3LYP'
+    opt_basis: str = 'def2-TZVP'
+    dispersion: str = 'D3BJ'                                # '' for none
+    td_functional: str = 'B2PLYP'
+    td_basis: str = 'def2-TZVPD'
+    nroots: int = 5
+    tda: bool = False
+    steom_basis: str = 'def2-TZVPD'
+    extra_keywords: str = ''                                # added to every DFT ! line
+    ri: str = 'RIJCOSX'                                     # one of RI_MODES
+    aux: str = 'auto'                                       # one of AUX_CHOICES
+    grid: str = ''                                          # '' = ORCA's default (DefGrid2), or DefGrid1 / DefGrid3
+    scf_conv: str = 'TightSCF'                              # one of SCF_CONV
+    opt_conv: str = ''                                      # '' = normal, or LooseOpt / TightOpt / VeryTightOpt
+    scf_solver: str = ''                                    # '' = ORCA's default, SmartSCF, or a legacy SlowConv
+    gpu: bool = False                                       # NVIDIA cuEST (only with RI-JK; wrong for range-separated)
+
+
+RI_MODES = {             # shown name: (! keywords, what it is) - manual section 2.10
+    'RIJCOSX': ('RIJCOSX', 'RI for Coulomb, seminumerical exchange: ORCA\'s default for hybrids'),
+    'RIJCOSX + COSX26': ('RIJCOSX COSX26', 'the same with the new, faster COSX implementation of ORCA 7'),
+    'RI-JK': ('RIJK', 'RI for Coulomb and exchange: smooth energies, needs a /JK auxiliary basis; the GPU path'),
+    'RIJONX': ('RIJONX', 'RI for Coulomb, exact exchange (slower)'),
+    'RI-J only (pure DFT)': ('RI', 'RI-J: ORCA\'s default for non-hybrid functionals'),
+    'none (NoRI)': ('NoRI', 'exact integrals: slow, for checking RI errors'),
+    'ORCA default': ('', 'let ORCA choose'),
+}
+AUX_CHOICES = ('auto', 'AutoAux', 'def2/J', 'def2/JK', 'none')
+SCF_CONV = ('LooseSCF', 'NormalSCF', 'StrongSCF', 'TightSCF', 'VeryTightSCF', 'ExtremeSCF')
+OPT_CONV = ('', 'LooseOpt', 'NormalOpt', 'TightOpt', 'VeryTightOpt')
+GRIDS = ('', 'DefGrid1', 'DefGrid2', 'DefGrid3')
+SCF_SOLVERS = ('', 'SmartSCF', 'SlowConv', 'VerySlowConv')
+RANGE_SEPARATED = ('CAM-B3LYP', 'WB97X', 'WB97X-D3', 'WB97X-D3BJ', 'WB97X-D4', 'WB97M-V', 'LC-BLYP', 'WB2PLYP',
+                   'SOS-WPBEPP86', 'WR2SCAN', 'WB97X-V', 'LC-PBE', 'WPBE', 'WPBEPP86')
+
+PRESETS = {                                                 # name: (description, changes to Calc)
+    'UV-Vis, recommended (B3LYP opt -> B2PLYP TDDFT)': (
+        'xTB pre-optimisation, B3LYP-D3BJ/def2-TZVP optimisation, B2PLYP/def2-TZVPD full TDDFT. Best of the tested '
+        'protocols for betalain-type push-pull dyes (about 0.1-0.3 eV too blue).', {}),
+    'UV-Vis, fast (B3LYP opt -> CAM-B3LYP TDDFT)': (
+        'Cheaper TDDFT with a range-separated hybrid; good for trends, bluer in absolute terms.',
+        {'td_functional': 'CAM-B3LYP'}),
+    'UV-Vis on the given geometry (TDDFT only)': (
+        'No optimisation: TDDFT on the structure as it is (use with a .xyz you trust).',
+        {'xtb_preopt': False, 'optimise': False}),
+    'Geometry optimisation + frequencies': (
+        'xTB, then DFT optimisation and frequencies (checks for imaginary modes, gives thermochemistry).',
+        {'freq': True, 'tddft': False}),
+    'Single point energy': ('One DFT energy on the given geometry.',
+                            {'xtb_preopt': False, 'optimise': False, 'tddft': False}),
+    'Vibronic absorption band (ESD)': (
+        'Optimisation, frequencies, then ORCA_ESD with a vertical-gradient (VG) model: band shape and the shift '
+        'between the band maximum and the vertical excitation. Add the shift to the TDDFT value.',
+        {'freq': True, 'esd': True}),
+    'DLPNO-STEOM-CCSD excitations': (
+        'Coupled-cluster excitation energies on the optimised geometry (hours; needs ~2 GB per core).',
+        {'tddft': False, 'steom': True}),
+}
+
+
+def preset(name, **base):
+    return replace(Calc(**base), **PRESETS[name][1])
+
+
+@dataclass
+class Step:
+    name: str                                               # file stem, e.g. 2_opt
+    title: str
+    text: str                                               # the ORCA input
+    makes_geometry: bool = False                            # an optimisation: name.xyz is the new geometry
+    before: list = field(default_factory=list)              # shell lines to run first (in the job folder)
+    after_files: list = field(default_factory=list)
+
+
+def _is(fun, group):
+    return fun.upper() in group
+
+
+def _solv_block(c):
+    if not c.solvent:
+        return '', ''
+    orca_name = SOLVENTS.get(c.solvent, (c.solvent, c.solvent))[0]
+    if c.smd:
+        return 'CPCM', f'%cpcm\n  smd true\n  SMDsolvent "{orca_name}"\nend\n'
+    return f'CPCM({orca_name})', ''
+
+
+def _common(c, maxcore=None, method_lines=()):
+    lines = list(method_lines)
+    if c.gpu:
+        lines.append('UseGPU true')
+    method = '%method\n' + ''.join(f'  {l}\n' for l in lines) + 'end\n' if lines else ''
+    return method + f'%maxcore {maxcore or c.maxcore}\n%pal nprocs {c.nprocs} end\n'
+
+
+def _ri_words(c, fun):
+    """The approximation keywords and the auxiliary basis for one ! line."""
+    ri = 'RIJK' if c.gpu else RI_MODES.get(c.ri, (c.ri, ''))[0]
+    words = ri.split()
+    aux = c.aux
+    if aux == 'auto':                                       # what the method needs
+        if _is(fun, DOUBLE_HYBRIDS):
+            aux = 'AutoAux'                                 # also gives the /C basis for the MP2 part
+        elif 'RIJK' in words:
+            aux = 'def2/JK'
+        else:
+            aux = ''                                        # ORCA adds def2/J by itself
+    if aux and aux != 'none' and ri != 'NoRI':
+        words.append(aux)
+    return words
+
+
+def _dft_line(c, fun, basis, job='', disp=True):
+    kw = [job, c.scf_conv]
+    if job and 'Opt' in job and c.opt_conv:
+        kw.append(c.opt_conv)
+    if _is(fun, COMPOSITE):
+        kw.append(fun)
+    else:
+        kw += [fun, basis]
+        if c.dispersion and disp:
+            kw.append(c.dispersion)
+        kw += _ri_words(c, fun)
+    kw += [c.grid, c.scf_solver]
+    solv, _ = _solv_block(c)
+    if solv:
+        kw.append(solv)
+    if c.extra_keywords:
+        kw.append(c.extra_keywords)
+    return '! ' + ' '.join(k for k in kw if k) + '\n'
+
+
+def _geom(c, path):
+    return f'* xyzfile {c.charge} {c.mult} {path}\n'
+
+
+def steps(c):
+    """The chain of Steps for Calc c. The first reads start.xyz."""
+    out = []
+    geom = 'start.xyz'
+    n = 0
+    _, block = _solv_block(c)
+
+    def nxt(stem):
+        nonlocal n
+        n += 1
+        return f'{n}_{stem}'
+
+    if c.xtb_preopt and c.optimise:
+        name = nxt('xtb_opt')
+        alpb = f' ALPB({SOLVENTS.get(c.solvent, (c.solvent, c.solvent))[1]})' if c.solvent else ''
+        text = f'! XTB2 Opt{alpb}\n%geom maxiter 500 end\n' + _geom(c, geom)
+        out.append(Step(name, 'xTB pre-optimisation', text, makes_geometry=True))
+        geom = name + '.xyz'
+    if c.optimise:
+        name = nxt('opt')
+        job = 'Opt Freq' if c.freq and not c.esd else 'Opt'
+        text = _dft_line(c, c.opt_functional, c.opt_basis, job) + _common(c) + block + _geom(c, geom)
+        out.append(Step(name, f'{c.opt_functional}/{c.opt_basis} optimisation' + (' + frequencies' if 'Freq' in job
+                                                                                 else ''), text, makes_geometry=True))
+        geom = name + '.xyz'
+        freq_name = name if 'Freq' in job else ''
+    else:
+        freq_name = ''
+    if (c.freq and not freq_name) or c.esd:
+        if not freq_name:
+            name = nxt('freq')
+            text = _dft_line(c, c.opt_functional, c.opt_basis, 'Freq') + _common(c) + block + _geom(c, geom)
+            out.append(Step(name, f'{c.opt_functional}/{c.opt_basis} frequencies', text))
+            freq_name = name
+    if not c.optimise and not c.tddft and not c.esd and not c.steom and not c.freq:
+        name = nxt('sp')
+        text = _dft_line(c, c.opt_functional, c.opt_basis, '') + _common(c) + block + _geom(c, geom)
+        out.append(Step(name, f'{c.opt_functional}/{c.opt_basis} single point', text))
+    if c.tddft:
+        name = nxt('tddft')
+        td = f'%tddft\n  Nroots {c.nroots}\n  TDA {"true" if c.tda else "false"}\nend\n'
+        text = _dft_line(c, c.td_functional, c.td_basis, '', disp=False) + td + _common(c) + block + _geom(c, geom)
+        out.append(Step(name, f'{c.td_functional}/{c.td_basis} TDDFT ({c.nroots} states)', text))
+    if c.esd:
+        name = nxt('esd')
+        fun = c.opt_functional
+        line = _dft_line(c, fun, c.opt_basis, 'ESD(ABS)')
+        method = []
+        if fun.upper() in LIBXC:                            # excited-state gradient needs the LibXC functional
+            line = line.replace(f' {fun} ', ' ', 1)
+            method = [f'Functional {LIBXC[fun.upper()]}']
+        esd = ('%tddft\n  Nroots 5\n  IRoot 1\n  TDA false\nend\n'
+               '%esd\n  GSHessian "gs.hess"\n  HessFlag VG\n  DoHT false\n  Lines Voigt\n  LineW 50\n'
+               '  InLineW 250\nend\n')
+        text = line + esd + _common(c, method_lines=method) + block + _geom(c, geom)
+        out.append(Step(name, f'{fun} vibronic absorption band (ESD, VG)', text,
+                        before=[f'cp {freq_name}.hess gs.hess']))
+    if c.steom:
+        name = nxt('steom')
+        solv = f' CPCM({SOLVENTS.get(c.solvent, (c.solvent,))[0]})' if c.solvent else ''
+        nr = max(3, c.nroots if c.nroots < 10 else 4)
+        scf = c.scf_conv if c.scf_conv in ('TightSCF', 'VeryTightSCF', 'ExtremeSCF') else 'TightSCF'  # a must for CC
+        ri = 'RIJCOSX' if c.ri in ('ORCA default', 'RI-JK', 'RI-J only (pure DFT)') or c.gpu else \
+            RI_MODES.get(c.ri, (c.ri,))[0]
+        text = (f'! STEOM-DLPNO-CCSD {c.steom_basis} def2-TZVP/C def2/J {ri} {scf} TightPNO{solv}\n'
+                f'%tddft\n  nroots {nr}\nend\n'
+                f'%mdci\n  nroots {nr}\n  DoRootWise true\n  OThresh 0.005\n  VThresh 0.005\n'
+                f'  TCutPNOSingles 1e-11\n  NDAV 400\nend\n' + _common(c, max(c.maxcore, 2000))
+                + _geom(c, geom))
+        out.append(Step(name, f'DLPNO-STEOM-CCSD/{c.steom_basis} ({nr} states)', text))
+    return out
+
+
+def notes(c, ram_mb=0):
+    """Advice on a Calc before it runs."""
+    out = []
+    if c.tda and _is(c.td_functional, DOUBLE_HYBRIDS):
+        out.append('TDA with a double hybrid: the (D) correction is meant for full TDDFT; consider TDA off.')
+    if c.td_functional.upper() == 'DSD-PBEP86' and c.tddft:
+        out.append('ORCA applies DSD-PBEP86\'s (D) correction unscaled in TDDFT: results are unreliable.')
+    if c.steom and ram_mb and c.nprocs * max(c.maxcore, 2000) > 0.55 * ram_mb:
+        out.append('DLPNO-STEOM-CCSD uses at least 2000 MB per core and ORCA goes well past %maxcore (a 6 x 2000 MB '
+                   f'run peaked at 14.6 GB): use {max(1, int(0.55 * ram_mb // 2000))} cores or fewer.')
+    if c.steom:
+        out.append('The manual recommends at least 8000 MB per core for coupled cluster; with less, ORCA batches the '
+                   'work (slower) or stops asking for more MaxCore. Fewer cores with more memory each is safer.')
+    rs = [f for f in {c.opt_functional, c.td_functional} if f.upper() in RANGE_SEPARATED]
+    if c.gpu and rs:
+        out.append(f'GPU with the range-separated {", ".join(rs)}: ORCA 7 gives wrong energies (manual 2.7 and '
+                   'our own tests). Turn the GPU off for these.')
+    if c.gpu and c.solvent and c.smd:
+        out.append('GPU runs use RI-JK; check that your solvation and TDDFT steps are supported on the GPU.')
+    if c.ri == 'RI-J only (pure DFT)' and any(not _is(f, COMPOSITE) and f.upper() not in ('BP86', 'PBE', 'BLYP',
+                                              'TPSS', 'R2SCAN', 'B97-D3') for f in (c.opt_functional,)):
+        out.append('RI-J only with a hybrid functional: the exchange is then computed exactly (slow). '
+                   'RIJCOSX is the usual choice for hybrids.')
+    if c.ri == 'none (NoRI)':
+        out.append('NoRI: exact integrals, many times slower; the manual does not recommend it except for checks.')
+    if c.aux == 'def2/J' and c.ri == 'RI-JK':
+        out.append('RI-JK needs an auxiliary basis for exchange too (def2/JK or AutoAux), not def2/J.')
+    if c.aux == 'none' and (_is(c.td_functional, DOUBLE_HYBRIDS) or c.steom):
+        out.append('Double hybrids and DLPNO methods need a correlation auxiliary basis (/C): use auto or AutoAux.')
+    if c.grid == 'DefGrid1' and (c.freq or c.esd):
+        out.append('DefGrid1 is a small grid: frequencies and ESD can pick up noise; DefGrid2 or 3 is safer.')
+    if c.scf_conv in ('LooseSCF', 'NormalSCF') and (c.freq or c.esd or c.tddft or c.steom):
+        out.append(f'{c.scf_conv} is loose for frequencies and excited states: TightSCF is recommended.')
+    if c.esd and not c.optimise:
+        out.append('ESD needs a true minimum: frequencies on a non-optimised geometry will have imaginary modes.')
+    if c.mult > 1 and c.esd:
+        out.append('ESD is set up here for closed-shell molecules.')
+    return out

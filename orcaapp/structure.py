@@ -1,0 +1,184 @@
+"""structure.py - from a drawing or file to a 3D geometry for ORCA: reads Kekulex .sed, MOL/SDF, SMILES and XYZ, splits
+a drawing into its molecules, works out charge and multiplicity, and builds 3D with RDKit (ETKDG conformers, optional
+MMFF94/UFF minimisation, lowest conformer kept). No Qt here."""
+import json
+import os
+import sys
+from dataclasses import dataclass, field
+
+from rdkit import Chem, RDLogger
+from rdkit.Chem import AllChem, Descriptors, rdMolDescriptors
+
+RDLogger.DisableLog('rdApp.*')
+
+
+@dataclass
+class Structure:
+    name: str
+    mol: object = None                                      # RDKit molecule (None for a plain .xyz)
+    xyz: list = field(default_factory=list)                 # [(element, x, y, z)] once there is a geometry
+    charge: int = 0
+    mult: int = 1
+    method: str = ''                                        # how the geometry was made
+    notes: list = field(default_factory=list)
+
+    def formula(self):
+        if self.mol is not None:
+            return rdMolDescriptors.CalcMolFormula(self.mol)
+        counts = {}
+        for el, *_ in self.xyz:
+            counts[el] = counts.get(el, 0) + 1
+        keys = (['C', 'H'] if 'C' in counts else []) + sorted(k for k in counts if k not in ('C', 'H') or 'C' not in counts)
+        return ''.join(k + (str(counts[k]) if counts[k] > 1 else '') for k in keys if k in counts)
+
+    def smiles(self):
+        return Chem.MolToSmiles(Chem.RemoveHs(self.mol)) if self.mol is not None else ''
+
+    def xyz_text(self, comment=''):
+        lines = [str(len(self.xyz)), comment or self.name]
+        lines += [f'{el:2s} {x:14.8f} {y:14.8f} {z:14.8f}' for el, x, y, z in self.xyz]
+        return '\n'.join(lines) + '\n'
+
+    def electrons(self):
+        z = sum(Chem.GetPeriodicTable().GetAtomicNumber(el) for el, *_ in self.xyz) if self.xyz else \
+            sum(a.GetAtomicNum() for a in Chem.AddHs(self.mol).GetAtoms())
+        return z - self.charge
+
+    def check_spin(self):
+        """'' or a sentence when charge and multiplicity cannot go together."""
+        if (self.electrons() + self.mult - 1) % 2:
+            return (f'{self.electrons()} electrons cannot have multiplicity {self.mult}: '
+                    'change the charge or the multiplicity.')
+        return ''
+
+
+def charge_mult(mol):
+    charge = Chem.GetFormalCharge(mol)
+    radicals = sum(a.GetNumRadicalElectrons() for a in mol.GetAtoms())
+    return charge, radicals + 1
+
+
+def from_mol(mol, name):
+    mol = Chem.Mol(mol)
+    q, m = charge_mult(mol)
+    return Structure(name=name, mol=mol, charge=q, mult=m)
+
+
+def split(mol, name):
+    """One Structure per disconnected molecule, largest first (a drawing often holds several)."""
+    frags = Chem.GetMolFrags(mol, asMols=True, sanitizeFrags=True)
+    frags = sorted(frags, key=lambda f: -f.GetNumHeavyAtoms())
+    if len(frags) == 1:
+        return [from_mol(frags[0], name)]
+    return [from_mol(f, f'{name}_{k + 1}') for k, f in enumerate(frags)]
+
+
+def read_kekulex(path, kekulex_dir):
+    """A Kekulex .sed drawing to an RDKit molecule, using Kekulex's own model and chem modules (no Qt needed)."""
+    if not kekulex_dir or not os.path.isfile(os.path.join(kekulex_dir, 'chem.py')):
+        raise ValueError('Reading .sed drawings needs the Kekulex folder (set it in Settings).')
+    if kekulex_dir not in sys.path:
+        sys.path.insert(0, kekulex_dir)
+    import chem as kchem                                    # Kekulex modules
+    import model as kmodel
+    with open(path) as f:
+        doc = kmodel.Doc.from_dict(json.load(f))
+    ex = doc.expanded()
+    ex = ex[0] if isinstance(ex, tuple) else ex
+    mol, _, err = kchem.to_mol(ex)
+    if mol is None:
+        raise ValueError(err or 'The drawing holds no structure.')
+    return mol
+
+
+def read_xyz(path):
+    with open(path) as f:
+        lines = f.read().splitlines()
+    n = int(lines[0].split()[0])
+    atoms = []
+    for line in lines[2:2 + n]:
+        p = line.split()
+        atoms.append((p[0].capitalize(), float(p[1]), float(p[2]), float(p[3])))
+    return atoms
+
+
+def load(path, kekulex_dir=''):
+    """A list of Structures (one per molecule in the file)."""
+    name = os.path.splitext(os.path.basename(path))[0]
+    ext = os.path.splitext(path)[1].lower()
+    if ext == '.xyz':
+        s = Structure(name=name, xyz=read_xyz(path), method='read from .xyz')
+        try:                                                # bonds from distances, for the charge guess and preview
+            mol = Chem.MolFromXYZFile(path)
+            from rdkit.Chem import rdDetermineBonds
+            rdDetermineBonds.DetermineConnectivity(mol)
+            s.mol = mol
+        except Exception:
+            s.mol = None
+        return [s]
+    if ext == '.sed':
+        mol = read_kekulex(path, kekulex_dir)
+    elif ext in ('.mol', '.sdf', '.sd'):
+        mol = next((m for m in Chem.SDMolSupplier(path, removeHs=False) if m is not None), None)
+        if mol is None:
+            raise ValueError('The file holds no readable structure.')
+    elif ext in ('.smi', '.smiles', '.txt'):
+        with open(path) as f:
+            return from_smiles(f.read().split()[0], name)
+    else:
+        raise ValueError(f'Unknown file type {ext}.')
+    out = split(mol, name)
+    if ext in ('.mol', '.sdf', '.sd') and mol.GetNumConformers() and mol.GetConformer().Is3D() and len(out) == 1:
+        out[0].xyz = coords(Chem.AddHs(mol, addCoords=True))
+        out[0].method = 'read from file (3D)'
+    return out
+
+
+def from_smiles(smiles, name='molecule'):
+    mol = Chem.MolFromSmiles(smiles)
+    if mol is None:
+        raise ValueError('That SMILES could not be read.')
+    return split(mol, name)
+
+
+def coords(mol, conf_id=-1):
+    conf = mol.GetConformer(conf_id)
+    return [(a.GetSymbol(), *conf.GetAtomPosition(a.GetIdx())) for a in mol.GetAtoms()]
+
+
+def build3d(s, minimise=True, n_confs=20, seed=0xF00D):
+    """Gives s a 3D geometry: ETKDG conformers, each minimised with MMFF94 (UFF when MMFF has no parameters) when asked,
+    the lowest kept. Returns s."""
+    mol = Chem.AddHs(Chem.Mol(s.mol), addCoords=True)
+    p = AllChem.ETKDGv3()
+    p.randomSeed = seed
+    ids = list(AllChem.EmbedMultipleConfs(mol, numConfs=n_confs, params=p))
+    if not ids:
+        p.useRandomCoords = True
+        ids = list(AllChem.EmbedMultipleConfs(mol, numConfs=n_confs, params=p))
+    if not ids:
+        raise ValueError('RDKit could not make a 3D structure of this molecule.')
+    best, how = ids[0], 'ETKDG (not minimised)'
+    if minimise:
+        if AllChem.MMFFHasAllMoleculeParams(mol):
+            res = AllChem.MMFFOptimizeMoleculeConfs(mol, maxIters=5000)
+            how = 'ETKDG + MMFF94'
+        else:
+            res = AllChem.UFFOptimizeMoleculeConfs(mol, maxIters=5000)
+            how = 'ETKDG + UFF'
+            s.notes.append('MMFF94 has no parameters for this molecule; UFF was used.')
+        energies = [(e if conv == 0 else e + 1e-3, cid) for (conv, e), cid in zip(res, ids)]
+        best = min(energies)[1]
+        how += f', lowest of {len(ids)} conformers'
+    s.mol = mol
+    s.xyz = coords(mol, best)
+    s.method = how
+    return s
+
+
+def heavy_atoms(s):
+    return s.mol.GetNumHeavyAtoms() if s.mol is not None else sum(1 for el, *_ in s.xyz if el != 'H')
+
+
+def mass(s):
+    return Descriptors.MolWt(s.mol) if s.mol is not None else 0.0

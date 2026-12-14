@@ -1,0 +1,4 @@
+#!/bin/bash
+# Opens Manta (uses the project's own Python environment).
+D="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+exec "$D/.venv/bin/python" -m orcaapp "$@"
