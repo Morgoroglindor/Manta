@@ -44,6 +44,21 @@ SlowConv presets) and the GPU (cuEST, RI-JK only). Warnings appear for combinati
 against (GPU with range-separated functionals, RI-JK with def2/J, loose SCF for frequencies, DefGrid1 for ESD, ...).
 DLPNO-STEOM-CCSD always keeps TightSCF and RIJCOSX.
 
+Combinations that ORCA rejects or that give wrong numbers turn the Run button off and are listed in red under the
+options (`protocols.blockers`): RI-JK with def2/J, a /JK basis with RIJCOSX, integral, grid, convergence or dispersion
+keywords typed again under *Extra keywords*, NoRI with DLPNO, the GPU with only range-separated functionals, more
+memory than the machine has. Some are prevented when the inputs are written: functionals with their own dispersion
+(wB97X-D3, B97-3c, wB97M-V...) never get a second one, double hybrids always get a /C basis, and the GPU is used only in
+steps whose functional it handles correctly.
+
+## Look
+
+Inter (bundled in `orcaapp/fonts`, SIL Open Font License) at 11 pt, white panels on a light neutral ground, the Manta
+navy as the only accent and red only for what stops a run. Spectra use a colour-blind-checked palette in a fixed order.
+The app starts straight in the main window; on the first run it saves what it detected (File > Settings to change it,
+problems show in the status bar). `./manta` runs under X11 (`QT_QPA_PLATFORM=xcb`) so WSLg shows the Manta icon on the
+Windows taskbar instead of the Linux penguin.
+
 ## Memory (from the manual, section 2.5)
 
 ORCA can use more than `%MaxCore`, so cores x maxcore is kept under 78 % of the RAM; the default maxcore is at most

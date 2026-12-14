@@ -4,7 +4,7 @@ import sys
 from PyQt6 import QtWidgets
 
 from . import settings as settings_mod, theme
-from .gui import MainWindow, SettingsDialog
+from .gui import MainWindow
 
 
 def main():
@@ -13,11 +13,8 @@ def main():
     app.setDesktopFileName('manta')
     theme.apply(app)
     s = settings_mod.Settings.load()
-    if s is None:                                           # first run: show what was found, let the user correct it
-        d = SettingsDialog(settings_mod.detect())
-        if not d.exec():
-            return 0
-        s = d.result_settings()
+    if s is None:                       # first run: keep what was detected; File > Settings changes it, problems show in
+        s = settings_mod.detect()       # the window instead of a dialog in front of it
         s.save()
     w = MainWindow(s)
     w.show()

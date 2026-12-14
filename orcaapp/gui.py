@@ -162,7 +162,8 @@ class Preview3D(FigureCanvasQTAgg):
         ax.clear()
         ax.set_axis_off()
         if s is None or not s.xyz:
-            ax.text2D(0.5, 0.5, 'No 3D geometry yet', ha='center', transform=ax.transAxes, color='grey')
+            ax.text2D(0.5, 0.5, 'No 3D geometry yet', ha='center', transform=ax.transAxes, color=theme.MUTED,
+                      family=theme.FAMILY, fontsize=theme.SIZE)
             self.draw_idle()
             return
         xs, ys, zs = zip(*[(x, y, z) for _, x, y, z in s.xyz])
@@ -190,7 +191,8 @@ class SpectrumPlot(FigureCanvasQTAgg):
         ax = self.ax
         ax.clear()
         if not curves:
-            ax.text(0.5, 0.5, 'No spectrum for this job yet', ha='center', transform=ax.transAxes, color='grey')
+            ax.text(0.5, 0.5, 'No spectrum for this job yet', ha='center', transform=ax.transAxes, color=theme.MUTED,
+                    family=theme.FAMILY, fontsize=theme.SIZE)
             ax.set_axis_off()
             self.draw_idle()
             return
@@ -198,19 +200,21 @@ class SpectrumPlot(FigureCanvasQTAgg):
         theme.style_axes(ax)
         for k, (label, pts) in enumerate(curves):
             col = theme.PLOT_COLOURS[k % len(theme.PLOT_COLOURS)]
-            ax.plot([p[0] for p in pts], [p[1] for p in pts], label=label, color=col, lw=2)
-            if k == 0:
-                ax.fill_between([p[0] for p in pts], [p[1] for p in pts], color=col, alpha=0.08)
+            ax.plot([p[0] for p in pts], [p[1] for p in pts], label=label, color=col, lw=2,
+                    solid_capstyle='round')
         if sticks:
             top = max(f for _, f in sticks) or 1
             for nm, f in sticks:
-                ax.vlines(nm, 0, f / top, color=theme.MUTED, lw=1, alpha=0.6)
+                ax.vlines(nm, 0, f / top, color=theme.FAINT, lw=1.2)
         if exp_nm:
-            ax.axvline(exp_nm, color=theme.CORAL, ls='--', lw=1.5, label=f'experiment {exp_nm:g} nm')
-        ax.set_xlabel('Wavelength (nm)')
-        ax.set_ylabel('Relative absorbance')
-        ax.set_ylim(0, 1.08)
-        ax.legend(fontsize=8, frameon=False)
+            ax.axvline(exp_nm, color=theme.TEXT, ls=(0, (4, 3)), lw=1)
+            ax.annotate(f'experiment {exp_nm:g} nm', (exp_nm, 1.04), xytext=(5, 0), textcoords='offset points',
+                        color=theme.TEXT, fontsize=theme.SIZE - 1.5, family=theme.FAMILY, va='center')
+        ax.set_xlabel('Wavelength (nm)', family=theme.FAMILY, fontsize=theme.SIZE - 1)
+        ax.set_ylabel('Relative absorbance', family=theme.FAMILY, fontsize=theme.SIZE - 1)
+        ax.set_ylim(0, 1.1)
+        if len(curves) > 1:                                 # one series needs no legend
+            ax.legend(frameon=False, prop={'family': theme.FAMILY, 'size': theme.SIZE - 1.5}, loc='upper left')
         self.draw_idle()
 
 
@@ -225,7 +229,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.setWindowIcon(theme.icon())
         self.resize(1440, 920)
         self.manual = manual_mod.Manual()
-        self.header = theme.Header()
+        self.status = theme.StatusBar()
+        self.setStatusBar(self.status)
         tabs = QtWidgets.QTabWidget()
         tabs.setDocumentMode(True)
         tabs.addTab(self._calc_page(), 'Structure and calculation')
@@ -236,10 +241,9 @@ class MainWindow(QtWidgets.QMainWindow):
         cl = QtWidgets.QVBoxLayout(central)
         cl.setContentsMargins(0, 0, 0, 0)
         cl.setSpacing(0)
-        cl.addWidget(self.header)
         body = QtWidgets.QWidget()
         bl = QtWidgets.QVBoxLayout(body)
-        bl.setContentsMargins(14, 8, 14, 14)
+        bl.setContentsMargins(20, 6, 20, 16)
         bl.addWidget(tabs)
         cl.addWidget(body, 1)
         self.setCentralWidget(central)
@@ -253,7 +257,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.timer.start()
         self.apply_preset()
         self.refresh_jobs()
-        self.show_settings_messages()
 
     # ---- structure and calculation page -------------------------------------------------------------------------
     def _calc_page(self):
@@ -336,7 +339,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.gpu.setToolTip('Wrong energies with range-separated functionals in ORCA 7.0; fine for B3LYP, PBE0, HF'
                             if has_cuest else 'cuEST was not found (Settings > extra library folders)')
         approx = QtWidgets.QGroupBox('Approximations')
-        approx.setStyleSheet(f'QGroupBox {{ background: {theme.BG}; margin-top: 6px; }}')
+        approx.setObjectName('sub')
         af = QtWidgets.QFormLayout()
         af.addRow('Integrals', _row(self.ri, 'aux basis', self.aux))
         af.addRow('Grid', _row(self.grid, 'SCF solver', self.scf_solver))
@@ -350,6 +353,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.job_name.setPlaceholderText('job name (default: molecule_preset)')
         self.notes = _wrap('')
         self.notes.setObjectName('note')
+        self.block_label = _wrap('')
+        self.block_label.setObjectName('blocker')
+        self.block_label.setVisible(False)
         form.addRow('Preset', self.preset)
         form.addRow(self.preset_text)
         form.addRow('Steps', steps_w)
@@ -360,6 +366,7 @@ class MainWindow(QtWidgets.QMainWindow):
         form.addRow('Extra keywords', self.extra)
         form.addRow('Resources', _row(self.nprocs, 'cores', self.maxcore, None))
         form.addRow('Job name', self.job_name)
+        form.addRow(self.block_label)
         form.addRow(self.notes)
         for w in [self.solvent, self.opt_fun, self.opt_basis, self.disp, self.td_fun, self.td_basis, self.ri, self.aux,
                   self.grid, self.scf_conv, self.opt_conv, self.scf_solver]:
@@ -379,7 +386,7 @@ class MainWindow(QtWidgets.QMainWindow):
         refresh.clicked.connect(self.make_preview)
         only = QtWidgets.QPushButton('Create job folder only')
         only.clicked.connect(lambda: self.submit(run=False))
-        run = QtWidgets.QPushButton('Run')
+        run = self.run_btn = QtWidgets.QPushButton('Run')
         run.setObjectName('primary')
         run.clicked.connect(lambda: self.submit(run=True))
         rl.addWidget(self.input_tabs, 1)
@@ -514,6 +521,9 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def make_preview(self):
         c = self.calc()
+        own = protocols.has_own_dispersion(c.opt_functional)
+        self.disp.setEnabled(not own)
+        self.disp.setToolTip(f'{c.opt_functional} includes its own dispersion' if own else '')
         self.steps = protocols.steps(c)
         self.input_tabs.clear()
         self.editors = []
@@ -528,11 +538,19 @@ class MainWindow(QtWidgets.QMainWindow):
             spin = self.mol.check_spin()
             if spin:
                 notes.insert(0, spin)
-        if c.nprocs * c.maxcore > settings_mod.RAM_SHARE * (self.s.ram_mb or 1e9):
+        self.check_blockers(c)
+        if not self.blocked and c.nprocs * c.maxcore > settings_mod.RAM_SHARE * (self.s.ram_mb or 1e9):
             notes.append(f'{c.nprocs} x {c.maxcore} MB is more than the manual\'s 75-80 % of RAM ({self.s.ram_mb} MB): ORCA uses more than %maxcore.')
         self.notes.setText('\n'.join('• ' + n for n in notes))
         self.preview_stale = False
         self.stale_label.setText(' → '.join(st.title for st in self.steps))
+
+    def check_blockers(self, c=None):
+        self.blocked = protocols.blockers(c or self.calc(), self.s.ram_mb)
+        self.run_btn.setEnabled(not self.blocked)
+        self.run_btn.setToolTip('\n'.join(self.blocked))
+        self.block_label.setText('\n'.join('Cannot run: ' + b for b in self.blocked))
+        self.block_label.setVisible(bool(self.blocked))
 
     def submit(self, run):
         if self.mol is None or not self.mol.xyz:
@@ -545,6 +563,9 @@ class MainWindow(QtWidgets.QMainWindow):
         spin = self.mol.check_spin()
         if spin:
             QtWidgets.QMessageBox.warning(self, 'Charge and multiplicity', spin)
+            return
+        if run and getattr(self, 'blocked', None):
+            QtWidgets.QMessageBox.warning(self, 'Cannot run', '\n'.join(self.blocked))
             return
         problems = self.s.problems()
         if run and problems:
@@ -599,6 +620,9 @@ class MainWindow(QtWidgets.QMainWindow):
         plot_w = QtWidgets.QWidget()
         pl = QtWidgets.QVBoxLayout(plot_w)
         self.plot = SpectrumPlot()
+        self.plot.show([])
+        self.result_text.setHtml(f'<p style="color:{theme.MUTED}">Select a job above to see its energies, excited '
+                                 'states and spectrum.</p>')
         self.exp_nm = QtWidgets.QDoubleSpinBox()
         self.exp_nm.setRange(0, 2000)
         self.exp_nm.setSuffix(' nm')
@@ -634,10 +658,9 @@ class MainWindow(QtWidgets.QMainWindow):
                 it = QtWidgets.QTableWidgetItem(v)
                 it.setData(QtCore.Qt.ItemDataRole.UserRole, d)
                 if c == 2:
-                    fg, bg = theme.STATE_COLOURS.get(state, theme.STATE_COLOURS['new'])
+                    fg, dot = theme.STATE_COLOURS.get(state, theme.STATE_COLOURS['new'])
+                    it.setText(f'●  {v}')
                     it.setForeground(QtGui.QColor(fg))
-                    it.setBackground(QtGui.QColor(bg))
-                    it.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
                 self.table.setItem(r, c, it)
             if d == keep:
                 self.table.selectRow(r)
@@ -694,12 +717,12 @@ class MainWindow(QtWidgets.QMainWindow):
             if not r['ran']:
                 html.append('not run yet</p>')
                 continue
-            html.append('finished' if r['ok'] else ('<span style="color:#b00020">' + (r['error'] or 'running or '
+            html.append('finished' if r['ok'] else (f'<span style="color:{theme.RED}">' + (r['error'] or 'running or '
                                                                                          'stopped') + '</span>'))
             if r['energy'] is not None:
                 html.append(f"<br>E = {r['energy']:.6f} Eh")
             if r.get('converged') is False and r['ok']:
-                html.append('<br><span style="color:#b00020">optimisation did not converge</span>')
+                html.append(f'<br><span style="color:{theme.RED}">optimisation did not converge</span>')
             if r['imaginary'] is not None:
                 html.append('<br>imaginary modes: ' + (', '.join(f'{v:.1f}' for v in r['imaginary']) or 'none'))
             if r['states']:
@@ -712,12 +735,13 @@ class MainWindow(QtWidgets.QMainWindow):
                     err = bright[1] - parse.NM_EV / exp
                     html.append(f"brightest low state {bright[2]:.1f} nm; vs experiment {exp:g} nm: "
                                 f"{err:+.2f} eV")
-                curves.append((f"{st['name']}", parse.broaden(r['states'], self.width_ev.value())))
-                sticks = sticks or [(nm, f) for _, _, nm, f in r['states']]
+                if 'esd' not in st['name']:                 # the ESD run's own TDDFT is shown as its band
+                    curves.append((st['title'].split(' (')[0], parse.broaden(r['states'], self.width_ev.value())))
+                    sticks = sticks or [(nm, f) for _, _, nm, f in r['states']]
             if r.get('active'):
                 low = [a for a in r['active'] if a < 96]
                 html.append('<br>STEOM active character: ' + ', '.join(f'{a:.1f} %' for a in r['active']) +
-                            (' <span style="color:#b00020">(below 96 %: not converged in the active space)</span>'
+                            (f' <span style="color:{theme.RED}">(below 96 %: not converged in the active space)</span>'
                              if low else ''))
             if r.get('esd'):
                 vert, e00, top = r['esd']
@@ -728,7 +752,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 spec = r['spectrum']
                 if spec:
                     m = max(v for _, v in spec) or 1
-                    curves.append((f"{st['name']} (ESD)", [(1e7 / e, v / m) for e, v in spec if e > 0]))
+                    curves.append((st['title'].split(' (')[0].replace(' absorption band', ' band (ESD)'), [(1e7 / e, v / m) for e, v in spec if e > 0]))
             html.append('</p>')
         self.result_text.setHtml(''.join(html))
         lo = min((p[0] for _, pts in curves for p in pts if p[1] > 0.02), default=200)
@@ -756,7 +780,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.man_view = QtWidgets.QTextBrowser()
         self.man_view.setOpenExternalLinks(True)
         self.man_view.document().setDefaultStyleSheet(
-            f'h1, h2, h3 {{ color: {theme.ABYSS}; }} code {{ color: {theme.TEAL_DARK}; }}')
+            f'h1, h2, h3 {{ color: {theme.TEXT}; }} code {{ color: {theme.NAVY}; }} p, li {{ line-height: 150%; }}')
         page.addWidget(left)
         page.addWidget(self.man_view)
         page.setSizes([430, 1000])
@@ -816,7 +840,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 while not c.isNull() and n < 300:
                     es = QtWidgets.QTextEdit.ExtraSelection()
                     es.cursor = c
-                    es.format.setBackground(QtGui.QColor(theme.TEAL_LIGHT))
+                    es.format.setBackground(QtGui.QColor('#FFE9A8'))
                     sel.append(es)
                     c = doc.find(w, c)
                     n += 1
@@ -834,14 +858,13 @@ class MainWindow(QtWidgets.QMainWindow):
     def update_header(self, dirs=None):
         dirs = runner.jobs(self.s.jobs_dir) if dirs is None else dirs
         ver = settings_mod.orca_version(self.s.orca_dir)
-        chips = [(f'ORCA {ver}' if ver else 'ORCA not set', 'info' if ver else 'warn'),
-                 (f'{self.s.nprocs} cores · {self.s.maxcore} MB/core', 'info')]
+        items = [f'ORCA {ver}' if ver else 'ORCA not found', f'{self.s.nprocs} cores, {self.s.maxcore} MB per core',
+                 f'jobs in {self.s.jobs_dir}']
         running = sum(1 for d in dirs[:30] if runner.status(d)[0] in ('running', 'queued'))
         if running:
-            chips.append((f'{running} job{"s" if running > 1 else ""} running', 'ok'))
-        if self.s.problems():
-            chips.append(('check settings', 'warn'))
-        self.header.set_chips(chips)
+            items.insert(0, f'{running} job{"s" if running > 1 else ""} running')
+        probs = self.s.problems()
+        self.status.set_items(items, (probs[0] + '  (File > Settings)') if probs else '')
 
     def install_launcher(self):
         path = settings_mod.install_desktop_entry()

@@ -19,12 +19,12 @@ def _fmt(colour, bold=False, italic=False):
 
 class Highlighter(QtGui.QSyntaxHighlighter):
     RULES = [
-        (re.compile(r'^\s*!.*'), _fmt(theme.OCEAN, bold=True)),
-        (re.compile(r'%\w+', re.I), _fmt(theme.TEAL_DARK, bold=True)),
-        (re.compile(r'^\s*end\b', re.I), _fmt(theme.TEAL_DARK, bold=True)),
-        (re.compile(r'\b(true|false)\b', re.I), _fmt('#7F3FBF')),
-        (re.compile(r'"[^"]*"'), _fmt('#BA7517')),
-        (re.compile(r'^\s*\*.*'), _fmt(theme.CORAL_DARK, bold=True)),
+        (re.compile(r'^\s*!.*'), _fmt(theme.NAVY, bold=True)),
+        (re.compile(r'%\w+', re.I), _fmt('#1F6F5C', bold=True)),
+        (re.compile(r'^\s*end\b', re.I), _fmt('#1F6F5C', bold=True)),
+        (re.compile(r'\b(true|false)\b', re.I), _fmt('#6B3FA0')),
+        (re.compile(r'"[^"]*"'), _fmt('#8A5A00')),
+        (re.compile(r'^\s*\*.*'), _fmt('#7A2E1A', bold=True)),
         (re.compile(r'#.*'), _fmt(theme.MUTED, italic=True)),
     ]
 

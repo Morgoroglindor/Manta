@@ -4,61 +4,85 @@ import os
 from PyQt6 import QtCore, QtGui, QtWidgets
 
 APP_NAME = 'Manta'
-TAGLINE = 'quantum chemistry with ORCA, from drawing to spectrum'
-ABYSS, OCEAN, TEAL, FOAM, CORAL = '#0B2540', '#1E5A8A', '#14B8A6', '#E6F7F5', '#F97362'
-TEAL_DARK, TEAL_LIGHT, CORAL_DARK, CORAL_LIGHT = '#085041', '#9FE1CB', '#993C1D', '#FAECE7'
-BG, CARD, LINE, MUTED, TEXT = '#F3F6F9', '#FFFFFF', '#D8E0E8', '#5B6B7B', '#13263A'
+FONTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fonts')
+# One accent (the Manta navy), neutral surfaces, and red kept for things that stop a run.
+NAVY, NAVY_SOFT = '#0B2540', '#E8EDF3'
+BG, CARD, LINE, LINE_SOFT = '#F5F5F3', '#FFFFFF', '#DEDDD8', '#ECEBE7'
+TEXT, MUTED, FAINT = '#1A1A1A', '#5F5E5A', '#8A8984'
+RED, RED_BG, GREEN, AMBER = '#B42318', '#FDF1EF', '#1E7B3A', '#9A5B00'
 ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'assets')
-STATE_COLOURS = {                                           # job state: (text, background)
-    'running': (TEAL_DARK, FOAM), 'queued': ('#0C447C', '#E6F1FB'), 'done': ('#27500A', '#EAF3DE'),
-    'failed': (CORAL_DARK, CORAL_LIGHT), 'stopped': (CORAL_DARK, CORAL_LIGHT), 'new': (MUTED, '#EEF1F4')}
+STATE_COLOURS = {                                           # job state: (text, marker); text stays readable alone
+    'running': (NAVY, '#257DE0'), 'queued': (MUTED, FAINT), 'done': (GREEN, GREEN),
+    'failed': (RED, RED), 'stopped': (RED, RED), 'new': (MUTED, FAINT)}
+SIZE = 11                                                   # base point size (about 15 px)
 
 QSS = f"""
 QMainWindow, QDialog {{ background: {BG}; }}
-QWidget {{ color: {TEXT}; font-size: 10pt; }}
-QGroupBox {{ background: {CARD}; border: 1px solid {LINE}; border-radius: 10px; margin-top: 14px; padding: 12px 10px 10px 10px; }}
-QGroupBox::title {{ subcontrol-origin: margin; left: 12px; padding: 0 4px; color: {ABYSS}; font-weight: 600; }}
+QWidget {{ color: {TEXT}; font-size: {SIZE}pt; }}
+QGroupBox {{ background: {CARD}; border: 1px solid {LINE}; border-radius: 4px; margin-top: 30px;
+    padding: 14px 14px 12px 14px; }}
+QGroupBox::title {{ subcontrol-origin: margin; subcontrol-position: top left; left: 2px; top: 4px; padding: 0;
+    color: {TEXT}; font-weight: 600; font-size: {SIZE + 1}pt; }}
+QGroupBox#sub {{ background: transparent; border: none; border-top: 1px solid {LINE_SOFT}; border-radius: 0;
+    margin-top: 26px; padding: 8px 0 0 0; }}
+QGroupBox#sub::title {{ left: 0; top: 2px; font-size: {SIZE}pt; color: {MUTED}; }}
 QTabWidget::pane {{ border: none; background: {BG}; }}
-QTabBar::tab {{ background: transparent; color: {MUTED}; padding: 8px 18px; border: none; border-bottom: 2px solid transparent; }}
-QTabBar::tab:selected {{ color: {ABYSS}; border-bottom: 2px solid {TEAL}; font-weight: 600; }}
-QTabBar::tab:hover {{ color: {ABYSS}; }}
-QTabWidget#inputs QTabBar::tab {{ padding: 5px 12px; }}
-QPushButton {{ background: {CARD}; border: 1px solid {LINE}; border-radius: 7px; padding: 6px 14px; color: {ABYSS}; }}
-QPushButton:hover {{ border-color: {OCEAN}; background: {FOAM}; }}
-QPushButton:pressed {{ background: {TEAL_LIGHT}; }}
-QPushButton#primary {{ background: {OCEAN}; color: white; border: none; font-weight: 600; padding: 7px 26px; }}
-QPushButton#primary:hover {{ background: {ABYSS}; }}
-QPushButton#danger {{ color: {CORAL_DARK}; }}
+QTabBar {{ qproperty-drawBase: 0; }}
+QTabBar::tab {{ background: transparent; color: {MUTED}; padding: 10px 2px; margin-right: 26px; border: none;
+    border-bottom: 2px solid transparent; }}
+QTabBar::tab:selected {{ color: {TEXT}; border-bottom: 2px solid {NAVY}; font-weight: 600; }}
+QTabBar::tab:hover {{ color: {TEXT}; }}
+QTabWidget#inputs QTabBar::tab {{ padding: 6px 2px; margin-right: 18px; }}
+QPushButton {{ background: {CARD}; border: 1px solid {LINE}; border-radius: 4px; padding: 7px 16px; color: {TEXT};
+    min-height: 20px; }}
+QPushButton:hover {{ border-color: {FAINT}; }}
+QPushButton:pressed {{ background: {LINE_SOFT}; }}
+QPushButton:focus {{ border-color: {NAVY}; }}
+QPushButton#primary {{ background: {NAVY}; color: white; border: 1px solid {NAVY}; font-weight: 600;
+    padding: 7px 30px; }}
+QPushButton#primary:hover {{ background: #163A5F; }}
+QPushButton#primary:disabled {{ background: {LINE}; border-color: {LINE}; color: {FAINT}; }}
+QPushButton#danger {{ color: {RED}; }}
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit, QTextBrowser, QListWidget, QTableWidget {{
-    background: {CARD}; border: 1px solid {LINE}; border-radius: 6px; padding: 4px 6px;
-    selection-background-color: {TEAL_LIGHT}; selection-color: {ABYSS}; }}
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QPlainTextEdit:focus {{ border-color: {TEAL}; }}
-QComboBox::drop-down {{ border: none; width: 18px; }}
-QSpinBox, QDoubleSpinBox {{ padding-right: 18px; }}
+    background: {CARD}; border: 1px solid {LINE}; border-radius: 4px; padding: 5px 7px;
+    selection-background-color: {NAVY_SOFT}; selection-color: {TEXT}; }}
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QPlainTextEdit:focus {{
+    border-color: {NAVY}; }}
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{ min-height: 22px; }}
+QComboBox::drop-down {{ border: none; width: 20px; }}
+QComboBox QAbstractItemView {{ border: 1px solid {LINE}; selection-background-color: {NAVY_SOFT}; padding: 2px; }}
+QSpinBox, QDoubleSpinBox {{ padding-right: 20px; }}
 QSpinBox::up-button, QDoubleSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::down-button {{
-    subcontrol-origin: border; width: 16px; border: none; background: transparent; }}
+    subcontrol-origin: border; width: 18px; border: none; background: transparent; }}
 QSpinBox::up-button, QDoubleSpinBox::up-button {{ subcontrol-position: top right; }}
 QSpinBox::down-button, QDoubleSpinBox::down-button {{ subcontrol-position: bottom right; }}
 QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{ image: url(ASSETS/up.svg); width: 10px; height: 6px; }}
 QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{ image: url(ASSETS/down.svg); width: 10px; height: 6px; }}
 QComboBox::down-arrow {{ image: url(ASSETS/down.svg); width: 10px; height: 6px; }}
-QGroupBox {{ padding-top: 18px; }}
-QGroupBox::title {{ subcontrol-position: top left; top: 6px; }}
-QHeaderView::section {{ background: {BG}; color: {MUTED}; border: none; border-bottom: 1px solid {LINE}; padding: 6px; font-weight: 600; }}
-QTableWidget {{ gridline-color: transparent; }}
-QTableWidget::item {{ padding: 4px; border-bottom: 1px solid #EEF2F6; }}
-QTableWidget::item:selected {{ background: {FOAM}; color: {ABYSS}; }}
-QListWidget::item {{ padding: 6px; border-bottom: 1px solid #EEF2F6; }}
-QListWidget::item:selected {{ background: {FOAM}; color: {ABYSS}; }}
-QCheckBox::indicator {{ width: 15px; height: 15px; }}
-QSplitter::handle {{ background: transparent; width: 8px; height: 8px; }}
-QMenuBar {{ background: {ABYSS}; color: white; }}
-QMenuBar::item:selected {{ background: {OCEAN}; }}
-QMenu {{ background: {CARD}; border: 1px solid {LINE}; }}
-QMenu::item:selected {{ background: {FOAM}; color: {ABYSS}; }}
-QLabel#note {{ color: {CORAL_DARK}; }}
+QHeaderView::section {{ background: {CARD}; color: {MUTED}; border: none; border-bottom: 1px solid {LINE};
+    padding: 7px 8px; font-weight: 600; }}
+QTableWidget {{ gridline-color: transparent; padding: 0; }}
+QTableWidget::item {{ padding: 6px 8px; border-bottom: 1px solid {LINE_SOFT}; }}
+QTableWidget::item:selected {{ background: {NAVY_SOFT}; color: {TEXT}; }}
+QListWidget::item {{ padding: 8px 6px; border-bottom: 1px solid {LINE_SOFT}; }}
+QListWidget::item:selected {{ background: {NAVY_SOFT}; color: {TEXT}; }}
+QCheckBox {{ spacing: 7px; }}
+QCheckBox::indicator {{ width: 16px; height: 16px; }}
+QSplitter::handle {{ background: transparent; width: 10px; height: 10px; }}
+QMenuBar {{ background: {CARD}; border-bottom: 1px solid {LINE}; padding: 2px 6px; }}
+QMenuBar::item {{ padding: 5px 10px; }}
+QMenuBar::item:selected {{ background: {LINE_SOFT}; }}
+QMenu {{ background: {CARD}; border: 1px solid {LINE}; padding: 4px; }}
+QMenu::item {{ padding: 6px 22px; }}
+QMenu::item:selected {{ background: {NAVY_SOFT}; color: {TEXT}; }}
+QLabel#note {{ color: {MUTED}; }}
+QLabel#blocker {{ color: {RED}; background: {RED_BG}; border-left: 3px solid {RED}; padding: 8px 10px; }}
 QLabel#muted {{ color: {MUTED}; }}
-QToolTip {{ background: {ABYSS}; color: white; border: none; padding: 5px; }}
+QLabel#formula {{ font-size: {SIZE + 3}pt; font-weight: 600; }}
+QToolTip {{ background: {TEXT}; color: white; border: none; padding: 6px 8px; }}
+QStatusBar {{ background: {CARD}; border-top: 1px solid {LINE}; color: {MUTED}; }}
+QStatusBar QLabel {{ color: {MUTED}; padding: 0 10px; }}
+QStatusBar QLabel#warn {{ color: {RED}; font-weight: 600; }}
 """.replace('ASSETS', ASSETS.replace(os.sep, '/'))
 
 
@@ -76,16 +100,36 @@ def png(path, size=256):
     icon().pixmap(size, size).save(path)
 
 
+def load_fonts():
+    """Inter (bundled, SIL OFL) for the interface; returns the family name that will be used."""
+    for name in sorted(os.listdir(FONTS)) if os.path.isdir(FONTS) else []:
+        if name.lower().endswith(('.ttf', '.otf')):
+            QtGui.QFontDatabase.addApplicationFont(os.path.join(FONTS, name))
+    try:                                                    # the same font in the plots
+        from matplotlib import font_manager
+        for name in os.listdir(FONTS):
+            if name.lower().endswith('.ttf'):
+                font_manager.fontManager.addfont(os.path.join(FONTS, name))
+    except Exception:
+        pass
+    for fam in ('Inter', 'Inter Variable', 'Segoe UI', 'Noto Sans', 'DejaVu Sans'):
+        if fam in QtGui.QFontDatabase.families():
+            return fam
+    return QtGui.QFont().family()
+
+
+FAMILY = 'Inter'
+
+
 def apply(app):
+    global FAMILY
     app.setStyle('Fusion')
+    FAMILY = load_fonts()
+    f = QtGui.QFont(FAMILY, SIZE)
+    f.setHintingPreference(QtGui.QFont.HintingPreference.PreferNoHinting)
+    app.setFont(f)
     app.setStyleSheet(QSS)
     app.setWindowIcon(icon())
-    f = app.font()
-    for fam in ('Inter', 'Segoe UI', 'Noto Sans', 'DejaVu Sans'):
-        if fam in QtGui.QFontDatabase.families():
-            f.setFamily(fam)
-            break
-    app.setFont(f)
 
 
 def mono_font():
@@ -94,61 +138,41 @@ def mono_font():
         if fam in QtGui.QFontDatabase.families():
             f.setFamily(fam)
             break
-    f.setPointSize(10)
+    f.setPointSizeF(SIZE - 0.5)
     return f
 
 
-def chip(text, fg, bg):
-    lab = QtWidgets.QLabel(text)
-    lab.setStyleSheet(f'background: {bg}; color: {fg}; border-radius: 9px; padding: 3px 11px; font-size: 9pt;')
-    return lab
-
-
-class Header(QtWidgets.QFrame):
-    """The abyss-navy bar on top: icon, name, tagline and status chips."""
+class StatusBar(QtWidgets.QStatusBar):
+    """Bottom line: ORCA version, resources, running jobs, settings problems. Plain text, no badges."""
 
     def __init__(self):
         super().__init__()
-        self.setStyleSheet(f'QFrame {{ background: {ABYSS}; }} QLabel {{ background: transparent; }}')
-        lay = QtWidgets.QHBoxLayout(self)
-        lay.setContentsMargins(18, 10, 18, 10)
-        lay.setSpacing(12)
-        logo = QtWidgets.QLabel()
-        logo.setPixmap(icon().pixmap(40, 40))
-        name = QtWidgets.QLabel(APP_NAME)
-        name.setStyleSheet('color: white; font-size: 17pt; font-weight: 600;')
-        tag = QtWidgets.QLabel(TAGLINE)
-        tag.setStyleSheet(f'color: {TEAL_LIGHT}; font-size: 9pt;')
-        words = QtWidgets.QVBoxLayout()
-        words.setSpacing(0)
-        words.addWidget(name)
-        words.addWidget(tag)
-        lay.addWidget(logo)
-        lay.addLayout(words)
-        lay.addStretch(1)
-        self.chips = QtWidgets.QHBoxLayout()
-        self.chips.setSpacing(8)
-        lay.addLayout(self.chips)
+        self.setSizeGripEnabled(False)
+        self.left = QtWidgets.QLabel('')
+        self.warn = QtWidgets.QLabel('')
+        self.warn.setObjectName('warn')
+        self.addWidget(self.left, 1)
+        self.addPermanentWidget(self.warn)
 
-    def set_chips(self, items):
-        """items: [(text, kind)] with kind 'info', 'ok' or 'warn'."""
-        while self.chips.count():
-            w = self.chips.takeAt(0).widget()
-            if w:
-                w.deleteLater()
-        colours = {'info': ('#E6F7F5', OCEAN), 'ok': ('#04342C', TEAL), 'warn': ('white', CORAL)}
-        for text, kind in items:
-            self.chips.addWidget(chip(text, *colours[kind]))
+    def set_items(self, items, warning=''):
+        self.left.setText('     ·     '.join(items))
+        self.warn.setText(warning)
+        self.warn.setVisible(bool(warning))
 
 
 def style_axes(ax):
-    for side in ('top', 'right'):
+    """Recessive axes: no box, light horizontal grid, text in the text colours."""
+    for side in ('top', 'right', 'left'):
         ax.spines[side].set_visible(False)
-    for side in ('left', 'bottom'):
-        ax.spines[side].set_color(LINE)
-    ax.tick_params(colors=MUTED, labelsize=8)
+    ax.spines['bottom'].set_color(LINE)
+    ax.tick_params(colors=MUTED, labelsize=SIZE - 1.5, length=0, pad=6)
+    ax.grid(axis='y', color=LINE_SOFT, lw=1)
+    ax.set_axisbelow(True)
     ax.xaxis.label.set_color(MUTED)
     ax.yaxis.label.set_color(MUTED)
+    for t in ax.get_xticklabels() + ax.get_yticklabels():
+        t.set_family(FAMILY)
 
 
-PLOT_COLOURS = [OCEAN, TEAL, '#7F77DD', '#BA7517', ABYSS]
+# Validated categorical palette (dataviz reference slots 1-4), always in this order.
+PLOT_COLOURS = ['#257DE0', '#F47230', '#00B894', '#F2A600']

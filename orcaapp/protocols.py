@@ -124,17 +124,27 @@ def _solv_block(c):
     return f'CPCM({orca_name})', ''
 
 
-def _common(c, maxcore=None, method_lines=()):
+def _common(c, maxcore=None, method_lines=(), fun=''):
     lines = list(method_lines)
-    if c.gpu:
+    if fun and gpu_ok(c, fun):
         lines.append('UseGPU true')
     method = '%method\n' + ''.join(f'  {l}\n' for l in lines) + 'end\n' if lines else ''
     return method + f'%maxcore {maxcore or c.maxcore}\n%pal nprocs {c.nprocs} end\n'
 
 
+RI_KEYWORDS = ('RIJCOSX', 'RIJK', 'RI-JK', 'RIJONX', 'NORI', 'COSX26', 'RI', 'NOCOSX')
+
+
+def has_own_dispersion(fun):
+    """wB97X-D3, B97-3c, wB97M-V, r2SCAN-3c...: the dispersion is part of the method."""
+    f = fun.upper()
+    return any(t in f for t in ('-D2', '-D3', '-D4', '-NL', '3C', 'B97-D', 'WB97X-D', 'WB97M-V', 'WB97X-V')) \
+        or f.endswith('-V')
+
+
 def _ri_words(c, fun):
     """The approximation keywords and the auxiliary basis for one ! line."""
-    ri = 'RIJK' if c.gpu else RI_MODES.get(c.ri, (c.ri, ''))[0]
+    ri = 'RIJK' if gpu_ok(c, fun) else RI_MODES.get(c.ri, (c.ri, ''))[0]
     words = ri.split()
     aux = c.aux
     if aux == 'auto':                                       # what the method needs
@@ -146,7 +156,13 @@ def _ri_words(c, fun):
             aux = ''                                        # ORCA adds def2/J by itself
     if aux and aux != 'none' and ri != 'NoRI':
         words.append(aux)
+    elif _is(fun, DOUBLE_HYBRIDS):                          # the MP2 part cannot run without a /C basis
+        words.append('AutoAux')
     return words
+
+
+def gpu_ok(c, fun):
+    return c.gpu and not _is(fun, COMPOSITE) and fun.upper() not in RANGE_SEPARATED
 
 
 def _dft_line(c, fun, basis, job='', disp=True):
@@ -157,7 +173,7 @@ def _dft_line(c, fun, basis, job='', disp=True):
         kw.append(fun)
     else:
         kw += [fun, basis]
-        if c.dispersion and disp:
+        if c.dispersion and disp and not has_own_dispersion(fun):
             kw.append(c.dispersion)
         kw += _ri_words(c, fun)
     kw += [c.grid, c.scf_solver]
@@ -194,7 +210,7 @@ def steps(c):
     if c.optimise:
         name = nxt('opt')
         job = 'Opt Freq' if c.freq and not c.esd else 'Opt'
-        text = _dft_line(c, c.opt_functional, c.opt_basis, job) + _common(c) + block + _geom(c, geom)
+        text = _dft_line(c, c.opt_functional, c.opt_basis, job) + _common(c, fun=c.opt_functional) + block + _geom(c, geom)
         out.append(Step(name, f'{c.opt_functional}/{c.opt_basis} optimisation' + (' + frequencies' if 'Freq' in job
                                                                                  else ''), text, makes_geometry=True))
         geom = name + '.xyz'
@@ -204,17 +220,17 @@ def steps(c):
     if (c.freq and not freq_name) or c.esd:
         if not freq_name:
             name = nxt('freq')
-            text = _dft_line(c, c.opt_functional, c.opt_basis, 'Freq') + _common(c) + block + _geom(c, geom)
+            text = _dft_line(c, c.opt_functional, c.opt_basis, 'Freq') + _common(c, fun=c.opt_functional) + block + _geom(c, geom)
             out.append(Step(name, f'{c.opt_functional}/{c.opt_basis} frequencies', text))
             freq_name = name
     if not c.optimise and not c.tddft and not c.esd and not c.steom and not c.freq:
         name = nxt('sp')
-        text = _dft_line(c, c.opt_functional, c.opt_basis, '') + _common(c) + block + _geom(c, geom)
+        text = _dft_line(c, c.opt_functional, c.opt_basis, '') + _common(c, fun=c.opt_functional) + block + _geom(c, geom)
         out.append(Step(name, f'{c.opt_functional}/{c.opt_basis} single point', text))
     if c.tddft:
         name = nxt('tddft')
         td = f'%tddft\n  Nroots {c.nroots}\n  TDA {"true" if c.tda else "false"}\nend\n'
-        text = _dft_line(c, c.td_functional, c.td_basis, '', disp=False) + td + _common(c) + block + _geom(c, geom)
+        text = _dft_line(c, c.td_functional, c.td_basis, '', disp=False) + td + _common(c, fun=c.td_functional) + block + _geom(c, geom)
         out.append(Step(name, f'{c.td_functional}/{c.td_basis} TDDFT ({c.nroots} states)', text))
     if c.esd:
         name = nxt('esd')
@@ -227,7 +243,7 @@ def steps(c):
         esd = ('%tddft\n  Nroots 5\n  IRoot 1\n  TDA false\nend\n'
                '%esd\n  GSHessian "gs.hess"\n  HessFlag VG\n  DoHT false\n  Lines Voigt\n  LineW 50\n'
                '  InLineW 250\nend\n')
-        text = line + esd + _common(c, method_lines=method) + block + _geom(c, geom)
+        text = line + esd + _common(c, method_lines=method, fun=fun) + block + _geom(c, geom)
         out.append(Step(name, f'{fun} vibronic absorption band (ESD, VG)', text,
                         before=[f'cp {freq_name}.hess gs.hess']))
     if c.steom:
@@ -243,6 +259,42 @@ def steps(c):
                 f'  TCutPNOSingles 1e-11\n  NDAV 400\nend\n' + _common(c, max(c.maxcore, 2000))
                 + _geom(c, geom))
         out.append(Step(name, f'DLPNO-STEOM-CCSD/{c.steom_basis} ({nr} states)', text))
+    return out
+
+
+def blockers(c, ram_mb=0):
+    """Combinations that ORCA rejects or that give wrong numbers: Run stays off while any is listed."""
+    out = []
+    if c.aux == 'def2/J' and (c.ri == 'RI-JK' or c.gpu):
+        out.append('RI-JK with def2/J: RI-JK fits exchange too and needs def2/JK or AutoAux.')
+    if c.aux in ('def2/JK',) and c.ri in ('RIJCOSX', 'RIJCOSX + COSX26', 'RI-J only (pure DFT)', 'RIJONX') \
+            and not c.gpu:
+        out.append(f'{c.ri} with def2/JK: these fit only Coulomb; use def2/J, auto or AutoAux.')
+    words = [w.upper() for w in c.extra_keywords.replace(',', ' ').split()]
+    clash = [w for w in words if w in RI_KEYWORDS]
+    if clash:
+        out.append(f'Extra keywords {", ".join(clash)} clash with the Integrals choice: set it under Approximations.')
+    for w, what in (('SCF', 'SCF convergence'), ('GRID', 'Grid'), ('OPT', 'optimisation convergence')):
+        dup = [x for x in words if x.endswith(w) and x[:-len(w)] in ('LOOSE', 'NORMAL', 'STRONG', 'TIGHT', 'VERYTIGHT',
+                                                                     'EXTREME', 'SLOPPY', 'DEF', 'REF')
+               or (w == 'GRID' and x.startswith('DEFGRID'))]
+        if dup:
+            out.append(f'Extra keyword {dup[0]} duplicates the {what} under Approximations: set it there.')
+    disp = [x for x in words if x in ('D3BJ', 'D3ZERO', 'D4', 'D3', 'D2', 'NL')]
+    if disp and c.dispersion:
+        out.append(f'Extra keyword {disp[0]} adds a second dispersion correction to {c.dispersion}.')
+    if c.ri == 'none (NoRI)' and c.steom:
+        out.append('DLPNO-STEOM-CCSD is built on RI integrals: NoRI is not possible.')
+    if c.gpu and c.opt_functional.upper() in RANGE_SEPARATED and c.td_functional.upper() in RANGE_SEPARATED:
+        out.append('GPU with only range-separated functionals: ORCA 7.0 gives wrong energies and no step could use '
+                   'the GPU. Turn the GPU off.')
+    if ram_mb and c.nprocs * c.maxcore > ram_mb:
+        out.append(f'{c.nprocs} cores x {c.maxcore} MB = {c.nprocs * c.maxcore} MB, more than the whole RAM '
+                   f'({ram_mb} MB). Use at most {int(ram_mb * 0.78 // c.nprocs)} MB per core.')
+    if c.steom and ram_mb and c.nprocs * 2000 > ram_mb:
+        out.append(f'DLPNO-STEOM-CCSD needs at least 2000 MB per core: {c.nprocs} cores do not fit in {ram_mb} MB.')
+    if c.nroots < 1 and (c.tddft or c.steom):
+        out.append('Ask for at least one excited state.')
     return out
 
 
@@ -263,8 +315,15 @@ def notes(c, ram_mb=0):
     if c.gpu and rs:
         out.append(f'GPU with the range-separated {", ".join(rs)}: ORCA 7 gives wrong energies (manual 2.7 and '
                    'our own tests). Turn the GPU off for these.')
-    if c.gpu and c.solvent and c.smd:
-        out.append('GPU runs use RI-JK; check that your solvation and TDDFT steps are supported on the GPU.')
+    if c.gpu:
+        out.append('GPU: only steps with a supported functional use RI-JK on the GPU; composite (3c) and '
+                   'range-separated steps stay on the CPU with the integrals chosen above.')
+    if c.steom and c.mult > 1:
+        out.append('Open-shell STEOM uses ORCA\'s UHF variant: check the manual\'s UHF-STEOM section and the '
+                   'spin contamination before trusting it.')
+    if c.esd and c.opt_functional.upper() not in LIBXC:
+        out.append(f'ESD with {c.opt_functional}: tested here only with B3LYP, PBE0 and CAM-B3LYP (via LibXC); ORCA may '
+                   'stop asking for a LibXC functional (third derivatives).')
     if c.ri == 'RI-J only (pure DFT)' and any(not _is(f, COMPOSITE) and f.upper() not in ('BP86', 'PBE', 'BLYP',
                                               'TPSS', 'R2SCAN', 'B97-D3') for f in (c.opt_functional,)):
         out.append('RI-J only with a hybrid functional: the exchange is then computed exactly (slow). '

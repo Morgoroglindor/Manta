@@ -40,7 +40,7 @@ class Manual:
         return [(fn, t) for fn, (t, _) in self.sections.items()]
 
     def text(self, fn):
-        return self.sections.get(fn, ('', ''))[1]
+        return self.sections.get(fn, ('', ''))[1].replace('\ufffd ', '').replace('\ufffd', '')
 
     def search(self, query, limit=40):
         """Sections holding every word of the query (an exact phrase scores higher, a title hit higher still)."""
@@ -59,7 +59,9 @@ class Manual:
             score /= (1 + len(text) / 200000)                # long chapters do not win only by length
             m = phrase.search(text) or pats[0].search(text)
             a = max(0, m.start() - 120)
-            snip = re.sub(r'\s+', ' ', re.sub(r'[#*|`]', '', text[a:m.end() + 160])).strip()
+            snip = re.sub(r'[#*|`\ufffd]', '', text[a:m.end() + 160])
+            snip = re.sub(r'(?<![\w])_|_(?![\w])', '', snip)             # markdown _emphasis_ marks
+            snip = re.sub(r'\s+', ' ', snip).strip()
             hits.append(Hit(fn, title, score, ('…' if a else '') + snip + '…', n_phrase))
         return sorted(hits, key=lambda h: -h.score)[:limit]
 

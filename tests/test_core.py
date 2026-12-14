@@ -60,7 +60,28 @@ def test_approximations():
     opt, td = st[1].text.splitlines()[0], st[2].text.splitlines()[0]
     assert all(k in opt for k in ('RIJK def2/JK', 'DefGrid3', 'TightOpt', 'VeryTightSCF', 'SmartSCF'))
     assert 'AutoAux' in td and 'def2/JK' not in td and 'TightOpt' not in td     # double hybrid: AutoAux covers /C
-    gpu = protocols.Calc(gpu=True, opt_functional='CAM-B3LYP', tddft=False)
+    gpu = protocols.Calc(gpu=True, tddft=False)
     assert 'UseGPU true' in protocols.steps(gpu)[1].text and 'RIJK' in protocols.steps(gpu)[1].text
-    assert any('range-separated' in n for n in protocols.notes(gpu))
+    rs = protocols.Calc(gpu=True, opt_functional='CAM-B3LYP', tddft=False)     # wrong energies on the GPU: CPU
+    assert 'UseGPU' not in protocols.steps(rs)[1].text and 'RIJCOSX' in protocols.steps(rs)[1].text
+
+
+def test_forbidden_combinations():
+    B = protocols.blockers
+    assert B(protocols.Calc(ri='RI-JK', aux='def2/J'))                      # RI-JK needs /JK
+    assert B(protocols.Calc(aux='def2/JK'))                                 # RIJCOSX with a /JK basis
+    assert B(protocols.Calc(extra_keywords='RIJK'))                         # RI keyword typed twice
+    assert B(protocols.Calc(extra_keywords='DefGrid3'))
+    assert B(protocols.Calc(extra_keywords='VeryTightSCF'))
+    assert B(protocols.Calc(extra_keywords='D4'))                           # second dispersion
+    assert B(protocols.Calc(ri='none (NoRI)', steom=True))
+    assert B(protocols.Calc(nprocs=12, maxcore=4000), 15704)                # more than the RAM
+    assert B(protocols.Calc(steom=True, nprocs=12, maxcore=1000), 15704)
+    assert B(protocols.Calc(gpu=True, opt_functional='CAM-B3LYP', td_functional='wB97X-D3'))
+    assert not B(protocols.Calc(), 15704)                                   # the defaults run
+    assert not B(protocols.Calc(extra_keywords='TightPNO KDIIS'), 15704)
+    st = protocols.steps(protocols.Calc(opt_functional='wB97X-D3'))          # no D3BJ on top of -D3
+    assert 'D3BJ' not in st[1].text.splitlines()[0]
+    st = protocols.steps(protocols.Calc(ri='none (NoRI)'))                   # the double hybrid still gets /C
+    assert 'NoRI' in st[2].text and 'AutoAux' in st[2].text
     assert 'RIJCOSX' in protocols.steps(protocols.Calc(ri='RI-JK', steom=True, tddft=False))[-1].text
