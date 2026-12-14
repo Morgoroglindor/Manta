@@ -218,6 +218,6 @@ def install_desktop_entry():
     path = os.path.expanduser('~/.local/share/applications/manta.desktop')
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, 'w') as f:
-        f.write('[Desktop Entry]\nType=Application\nName=Manta\nComment=' + theme.TAGLINE + '\n'
+        f.write('[Desktop Entry]\nType=Application\nName=Manta\nComment=ORCA calculations from a drawing to a spectrum\n'
                 f'Exec={os.path.join(here, "manta")}\nIcon={icon}\nTerminal=false\nStartupWMClass=Manta\nCategories=Science;Chemistry;\n')
     return path
