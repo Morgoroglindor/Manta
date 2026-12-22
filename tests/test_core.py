@@ -35,7 +35,7 @@ def test_geometry_chain_and_esd():
     assert '1_xtb_opt.xyz' in steps[1].text and '2_opt.xyz' in steps[4].text
     assert steps[4].before == ['cp 3_freq.hess gs.hess']
     assert 'hyb_gga_xc_b3lyp5' in steps[4].text and 'HessFlag VG' in steps[4].text
-    assert 'AutoAux' in steps[3].text                         # double hybrid
+    assert 'def2/J def2-TZVPD/C' in steps[3].text              # double hybrid
 
 
 def test_run_script_restarts_opt_after_segfault():
@@ -59,7 +59,7 @@ def test_approximations():
     st = protocols.steps(c)
     opt, td = st[1].text.splitlines()[0], st[2].text.splitlines()[0]
     assert all(k in opt for k in ('RIJK def2/JK', 'DefGrid3', 'TightOpt', 'VeryTightSCF', 'SmartSCF'))
-    assert 'AutoAux' in td and 'def2/JK' not in td and 'TightOpt' not in td     # double hybrid: AutoAux covers /C
+    assert 'def2/JK def2-TZVPD/C' in td and 'AutoAux' not in td and 'TightOpt' not in td
     gpu = protocols.Calc(gpu=True, tddft=False)
     assert 'UseGPU true' in protocols.steps(gpu)[1].text and 'RIJK' in protocols.steps(gpu)[1].text
     rs = protocols.Calc(gpu=True, opt_functional='CAM-B3LYP', tddft=False)     # wrong energies on the GPU: CPU
@@ -83,7 +83,11 @@ def test_forbidden_combinations():
     st = protocols.steps(protocols.Calc(opt_functional='wB97X-D3'))          # no D3BJ on top of -D3
     assert 'D3BJ' not in st[1].text.splitlines()[0]
     st = protocols.steps(protocols.Calc(ri='none (NoRI)'))                   # the double hybrid still gets /C
-    assert 'NoRI' in st[2].text and 'AutoAux' in st[2].text
+    assert 'NoRI def2-TZVPD/C' in st[2].text
+    for kw in (dict(aux='AutoAux'), dict(td_basis='ma-def2-TZVP')):          # asked for, or no matching /C set
+        c = protocols.Calc(**kw)
+        assert 'AutoAux' in protocols.steps(c)[2].text and any('AutoAux' in n for n in protocols.notes(c))
+    assert not any('AutoAux' in n for n in protocols.notes(protocols.Calc()))
     assert 'RIJCOSX' in protocols.steps(protocols.Calc(ri='RI-JK', steom=True, tddft=False))[-1].text
 
 

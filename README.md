@@ -46,8 +46,8 @@ results show <S²> against S(S+1), and DLPNO-STEOM-CCSD is blocked for open shel
 ## Approximations
 
 The Calculation panel's *Approximations* box sets, for every DFT step: the integral approximation (RIJCOSX, RIJCOSX +
-COSX26, RI-JK, RIJONX, RI-J, NoRI or ORCA's default), the auxiliary basis (*auto* picks AutoAux for double hybrids and
-def2/JK for RI-JK), the grid (DefGrid1-3), SCF and optimisation convergence, the SCF solver (SmartSCF or the legacy
+COSX26, RI-JK, RIJONX, RI-J, NoRI or ORCA's default), the auxiliary basis (*auto* picks def2/J, or
+def2/JK for RI-JK, plus the matching /C set for double hybrids), the grid (DefGrid1-3), SCF and optimisation convergence, the SCF solver (SmartSCF or the legacy
 SlowConv presets) and the GPU (cuEST, RI-JK only). Warnings appear for combinations the manual or our tests advise
 against (GPU with range-separated functionals, RI-JK with def2/J, loose SCF for frequencies, DefGrid1 for ESD, ...).
 DLPNO-STEOM-CCSD always keeps TightSCF and RIJCOSX.
@@ -94,7 +94,8 @@ stops, so use fewer cores. A 6 x 2000 MB DLPNO-STEOM-CCSD run here peaked at 14.
 ## ORCA 7 details built in
 
 - `TDA` goes in the `%tddft` block; ORCA 7 refuses it on the `!` line.
-- Double hybrids get `AutoAux`; their TDDFT table is the (D)-corrected one (DSD-PBEP86 gets a warning: ORCA applies its
+- Double hybrids get the /C set of their def2 basis (`AutoAux` only when there is none: with diffuse functions it can
+  become linearly dependent and stop ORCA, as for pentacene); their TDDFT table is the (D)-corrected one (DSD-PBEP86 gets a warning: ORCA applies its
   (D) unscaled).
 - ESD uses the LibXC form of B3LYP/PBE0 (the native one has no third derivative), gets a copy of the frequency Hessian
   (ESD renames the file it is given) and `HessFlag VG` (AHAS gave unphysical excited-state frequencies with SMD).

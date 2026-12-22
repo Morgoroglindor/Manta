@@ -335,7 +335,7 @@ class MainWindow(QtWidgets.QMainWindow):
         for k, (_, what) in enumerate(protocols.RI_MODES.values()):
             self.ri.setItemData(k, what, QtCore.Qt.ItemDataRole.ToolTipRole)
         self.aux = _combo(list(protocols.AUX_CHOICES), editable=True)
-        self.aux.setToolTip('auto: AutoAux for double hybrids, def2/JK for RI-JK, otherwise ORCA adds def2/J itself')
+        self.aux.setToolTip('auto: def2/J (def2/JK for RI-JK), plus the matching /C set for double hybrids; AutoAux if there is none')
         self.grid = _combo(['ORCA default (DefGrid2)', 'DefGrid1', 'DefGrid2', 'DefGrid3'])
         self.grid.setToolTip('DefGrid1 is small and fast, DefGrid3 large and conservative (manual 2.11)')
         self.scf_conv = _combo(list(protocols.SCF_CONV), 'TightSCF')

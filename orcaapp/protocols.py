@@ -2,7 +2,7 @@
 DFT optimisation, frequencies, TDDFT, vibronic band, DLPNO-STEOM-CCSD) and with what; steps() turns it into inputs that
 read the geometry the step before them made. ORCA 7 details learned the hard way are built in:
   - TDA goes in the %tddft block (ORCA 7 refuses it on the ! line);
-  - double hybrids need AutoAux; their TDDFT applies a (D) correction;
+  - double hybrids need a /C basis (ready-made when there is one, else AutoAux); their TDDFT applies a (D) correction;
   - ESD needs the LibXC form of the functional for the excited-state gradient, consumes (renames) the ground-state
     Hessian file it is given, and HessFlag VG is the robust choice (AHAS gave unphysical frequencies with SMD).
 No Qt here."""
@@ -65,6 +65,11 @@ RI_MODES = {             # shown name: (! keywords, what it is) - manual section
     'ORCA default': ('', 'let ORCA choose'),
 }
 AUX_CHOICES = ('auto', 'AutoAux', 'def2/J', 'def2/JK', 'none')
+# Ready-made /C sets. AutoAux with a diffuse basis turns linearly dependent on larger flat molecules and ORCA stops
+# (manual 1.7.8; pentacene/def2-TZVPD), so it is only the fallback for bases that are not listed here.
+CORR_AUX = {b.upper(): b + '/C' for b in ('def2-SVP', 'def2-TZVP', 'def2-TZVPP', 'def2-QZVPP', 'def2-SVPD',
+                                          'def2-TZVPD', 'def2-TZVPPD', 'def2-QZVPPD')}
+CORR_AUX['DEF2-QZVP'] = 'def2-QZVPP/C'
 SCF_CONV = ('LooseSCF', 'NormalSCF', 'StrongSCF', 'TightSCF', 'VeryTightSCF', 'ExtremeSCF')
 OPT_CONV = ('', 'LooseOpt', 'NormalOpt', 'TightOpt', 'VeryTightOpt')
 GRIDS = ('', 'DefGrid1', 'DefGrid2', 'DefGrid3')
@@ -142,22 +147,26 @@ def has_own_dispersion(fun):
         or f.endswith('-V')
 
 
-def _ri_words(c, fun):
+def corr_aux(basis):
+    """The ready-made /C set (RI for the MP2 part of double hybrids) for an orbital basis, or '' if none matches."""
+    return CORR_AUX.get(basis.strip().upper(), '')
+
+
+def _ri_words(c, fun, basis):
     """The approximation keywords and the auxiliary basis for one ! line."""
     ri = 'RIJK' if gpu_ok(c, fun) else RI_MODES.get(c.ri, (c.ri, ''))[0]
     words = ri.split()
+    fit = 'def2/JK' if 'RIJK' in words else 'def2/J'
+    if _is(fun, DOUBLE_HYBRIDS):                            # the MP2 part cannot run without a /C basis
+        corr = corr_aux(basis)
+        if c.aux == 'AutoAux' or not corr:
+            return words + ['AutoAux']
+        return words + ([corr] if ri == 'NoRI' else [fit, corr])
     aux = c.aux
-    if aux == 'auto':                                       # what the method needs
-        if _is(fun, DOUBLE_HYBRIDS):
-            aux = 'AutoAux'                                 # also gives the /C basis for the MP2 part
-        elif 'RIJK' in words:
-            aux = 'def2/JK'
-        else:
-            aux = ''                                        # ORCA adds def2/J by itself
+    if aux == 'auto':                                       # ORCA adds def2/J by itself
+        aux = fit if fit == 'def2/JK' else ''
     if aux and aux != 'none' and ri != 'NoRI':
         words.append(aux)
-    elif _is(fun, DOUBLE_HYBRIDS):                          # the MP2 part cannot run without a /C basis
-        words.append('AutoAux')
     return words
 
 
@@ -175,7 +184,7 @@ def _dft_line(c, fun, basis, job='', disp=True):
         kw += [fun, basis]
         if c.dispersion and disp and not has_own_dispersion(fun):
             kw.append(c.dispersion)
-        kw += _ri_words(c, fun)
+        kw += _ri_words(c, fun, basis)
     kw += [c.grid, c.scf_solver]
     if c.mult > 1:
         kw.append('UKS')                                    # open shell: unrestricted Kohn-Sham
@@ -338,8 +347,9 @@ def notes(c, ram_mb=0):
         out.append('NoRI: exact integrals, many times slower; the manual does not recommend it except for checks.')
     if c.aux == 'def2/J' and c.ri == 'RI-JK':
         out.append('RI-JK needs an auxiliary basis for exchange too (def2/JK or AutoAux), not def2/J.')
-    if c.aux == 'none' and (_is(c.td_functional, DOUBLE_HYBRIDS) or c.steom):
-        out.append('Double hybrids and DLPNO methods need a correlation auxiliary basis (/C): use auto or AutoAux.')
+    if c.tddft and _is(c.td_functional, DOUBLE_HYBRIDS) and (c.aux == 'AutoAux' or not corr_aux(c.td_basis)):
+        out.append(f'{c.td_functional} with AutoAux: on larger flat molecules with a diffuse basis ORCA can stop with '
+                   '"linear dependencies in the auxiliary basis". A def2 basis with auxiliary basis "auto" avoids it.')
     if c.grid == 'DefGrid1' and (c.freq or c.esd):
         out.append('DefGrid1 is a small grid: frequencies and ESD can pick up noise; DefGrid2 or 3 is safer.')
     if c.scf_conv in ('LooseSCF', 'NormalSCF') and (c.freq or c.esd or c.tddft or c.steom):
