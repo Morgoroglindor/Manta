@@ -557,7 +557,7 @@ class MainWindow(QtWidgets.QMainWindow):
         own = protocols.has_own_dispersion(c.opt_functional)
         self.disp.setEnabled(not own)
         self.disp.setToolTip(f'{c.opt_functional} includes its own dispersion' if own else '')
-        self.steps = protocols.steps(c, self.s.ram_mb)
+        self.steps = protocols.steps(c, self.s.ram_mb, structure.double_bonds(self.mol) if self.mol else ())
         self.input_tabs.clear()
         self.editors = []
         for st in self.steps:
@@ -874,7 +874,7 @@ class MainWindow(QtWidgets.QMainWindow):
         lay.addWidget(t, 1)
         average = (f'{len(good)} jobs: mean error {mean:+.2f} eV, mean absolute error {mae:.2f} eV. ' if good else '')
         lay.addWidget(_wrap(average + 'Positive: calculated too blue. These are vertical energies set against band maxima.' +
-                            (' Rows marked "check" are left out of the average: a folded or twisted chain or a stacked ring '
+                            (' Rows marked "check" are left out of the average: another isomer, a folded or twisted chain or a stacked ring '
                              'can make good agreement an accident. Point at the row for the reason.' if any(notes) else '')))
         save = QtWidgets.QPushButton('Save as CSV…')
 

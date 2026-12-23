@@ -83,7 +83,7 @@ and from there the DFT optimisation of two betalains ended in the folded form. U
 when the folded form is the one you want.
 
 After the optimisation Manta checks the geometry again and says so, next to the result and in the comparison table, when
-a conjugated chain ended up folded (s-cis) or an aromatic ring lies on another part of the π system. Both shift the
+a double bond turned to the other isomer, a conjugated chain ended up folded (s-cis) or an aromatic ring lies on another part of the π system. Both shift the
 spectrum and can hide a method error.
 
 ## Memory (from the manual, section 2.5)
@@ -103,8 +103,8 @@ The spectrum is a molar absorptivity (area of each band = its oscillator strengt
 magnified curve. The measured λmax is saved with the job and compared with the strongest state within 0.8 eV of it.
 **Compare with experiment** lists every job that has one, with the mean errors, and saves them as CSV.
 
-**Conformer search (GOAT)** is a step for flexible molecules: ORCA searches the conformers with xTB (bonds and cis/trans
-as drawn) and the lowest one goes to the DFT optimisation instead of the MMFF one.
+**Conformer search (GOAT)** is a step for flexible molecules: ORCA searches the conformers with xTB (bonds kept, and every
+drawn double bond held E or Z by a constraint) and the lowest one goes to the DFT optimisation instead of the MMFF one.
 
 ## Presets
 

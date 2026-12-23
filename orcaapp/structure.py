@@ -216,6 +216,7 @@ def build3d(s, minimise=True, n_confs=20, seed=0xF00D):
         raise ValueError('RDKit could not make a 3D structure of this molecule.')
     best, how = ids[0], 'ETKDG (not minimised)'
     if minimise:
+        drawn = {i: _isomer(mol, i) for i in ids}
         if AllChem.MMFFHasAllMoleculeParams(mol):
             res = AllChem.MMFFOptimizeMoleculeConfs(mol, maxIters=5000)
             how = 'ETKDG + MMFF94'
@@ -224,9 +225,16 @@ def build3d(s, minimise=True, n_confs=20, seed=0xF00D):
             how = 'ETKDG + UFF'
             s.notes.append('MMFF94 has no parameters for this molecule; UFF was used.')
         energies = [(e if conv == 0 else e + 1e-3, cid) for (conv, e), cid in zip(res, ids)]
-        best = min(energies)[1]
+        # opposite charges can pull a molecule through a double bond in the gas-phase force field: such conformers are out
+        chain = 0
+        for _, best in sorted(energies):
+            chain = extend_chains(mol, best)
+            if _isomer(mol, best) == drawn[best]:
+                break
+        else:
+            raise ValueError('The force field turned a double bond round in every conformer; build without minimising.')
         how += f', lowest of {len(ids)} conformers'
-        if extend_chains(mol, best):
+        if chain:
             how += '; conjugated chain set flat and extended (s-trans)'
     s.mol = mol
     s.xyz = coords(mol, best)
@@ -264,6 +272,34 @@ def guessed_stereo(drawn, mol, conf_id):
             'draw the one you mean (in SMILES with / and \\, or @).')
 
 
+def _isomer(mol, conf_id):
+    """0 or 180 for each double bond of double_bonds(), in one conformer."""
+    return [t[4] for t in double_bonds(Structure(name='', mol=mol, xyz=coords(mol, conf_id)))]
+
+
+def double_bonds(s):
+    """[(i, j, k, l, 0 or 180)]: the torsion over each double bond outside rings that has an E and a Z form, as built."""
+    if s.mol is None or not s.xyz or s.mol.GetNumAtoms() != len(s.xyz):
+        return []
+    out = []
+    for b in s.mol.GetBonds():
+        if b.GetBondType() != Chem.BondType.DOUBLE or b.IsInRing():
+            continue
+        j, k = b.GetBeginAtomIdx(), b.GetEndAtomIdx()
+        ends = [sorted((a.GetIdx() for a in s.mol.GetAtomWithIdx(x).GetNeighbors() if a.GetIdx() != y),
+                       key=lambda i: (s.mol.GetAtomWithIdx(i).GetAtomicNum() == 1, i)) for x, y in ((j, k), (k, j))]
+        if all(ends):
+            q = ends[0][0], j, k, ends[1][0]
+            out.append((*q, 0 if _torsion(*(np.array(s.xyz[i][1:]) for i in q)) < 90 else 180))
+    return out
+
+
+def _torsion(a, b, c, d):
+    """0 to 180 degrees."""
+    n1, n2 = np.cross(b - a, c - b), np.cross(c - b, d - c)
+    return float(np.degrees(np.arccos(np.clip(n1 @ n2 / np.linalg.norm(n1) / np.linalg.norm(n2), -1, 1))))
+
+
 def _mapped(smiles, path):
     """(drawing without H, its atom numbers in the XYZ, coordinates), matched by connectivity alone, or None."""
     from rdkit.Chem import rdDetermineBonds
@@ -282,8 +318,8 @@ def _mapped(smiles, path):
 
 
 def shape_notes(smiles, path):
-    """What in an optimised geometry can shift the spectrum without anyone noticing: a conjugated chain folded to s-cis,
-    or a ring lying on another part of the pi system. A list of sentences."""
+    """What in an optimised geometry can shift the spectrum without anyone noticing: a double bond turned to the other
+    isomer, a conjugated chain folded to s-cis, or a ring lying on another part of the pi system. A list of sentences."""
     found = _mapped(smiles, path)
     if not found:
         return []
@@ -293,14 +329,23 @@ def shape_notes(smiles, path):
         if (mid := frozenset(h[1:3])) in seen:
             continue
         seen.add(mid)
-        a, b, c, d = (xyz[at[i]] for i in h)
-        n1, n2 = np.cross(b - a, c - b), np.cross(c - b, d - c)
-        t = float(np.degrees(np.arccos(np.clip(n1 @ n2 / np.linalg.norm(n1) / np.linalg.norm(n2), -1, 1))))
+        t = _torsion(*(xyz[at[i]] for i in h))
         if t < 90:
             out.append(f'The conjugated chain is folded (s-cis, torsion {t:.0f}°). The folded form usually absorbs further '
                        'to the red than the extended one (180°): check that it is the one you mean.')
         elif t < 150:
             out.append(f'The conjugated chain is twisted (torsion {t:.0f}°, flat is 180°).')
+    for b in mol.GetBonds():
+        want = {Chem.BondStereo.STEREOE: 'E', Chem.BondStereo.STEREOZ: 'Z'}.get(b.GetStereo())
+        if want:
+            i, l = b.GetStereoAtoms()
+            j, k = b.GetBeginAtomIdx(), b.GetEndAtomIdx()
+            if mol.GetBondBetweenAtoms(i, j) is None:
+                j, k = k, j
+            if (_torsion(*(xyz[at[x]] for x in (i, j, k, l))) > 90) != (want == 'E'):
+                a, c = mol.GetAtomWithIdx(j).GetSymbol(), mol.GetAtomWithIdx(k).GetSymbol()
+                out.append(f'This is another isomer than the one drawn: a {a}={c} bond drawn {want} is now '
+                           f'{"Z" if want == "E" else "E"}. The result belongs to that isomer.')
     # pi units: atoms joined by conjugated bonds; a ring stacked on another unit has most of its atoms close to it
     unit = list(range(mol.GetNumAtoms()))
     for b in mol.GetBonds():

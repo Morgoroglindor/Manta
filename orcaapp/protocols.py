@@ -212,8 +212,9 @@ def _geom(c, path):
     return f'* xyzfile {c.charge} {c.mult} {path}\n'
 
 
-def steps(c, ram_mb=0):
-    """The chain of Steps for Calc c. The first reads start.xyz. ram_mb lets memory-hungry steps use fewer cores."""
+def steps(c, ram_mb=0, double_bonds=()):
+    """The chain of Steps for Calc c. The first reads start.xyz. ram_mb lets memory-hungry steps use fewer cores.
+    double_bonds: structure.double_bonds(), held as they are in the conformer search."""
     out = []
     geom = 'start.xyz'
     n = 0
@@ -226,8 +227,12 @@ def steps(c, ram_mb=0):
 
     alpb = f' ALPB({SOLVENTS.get(c.solvent, (c.solvent, c.solvent))[1]})' if c.solvent else ''
     if c.conformers:
-        name = nxt('goat')                                  # bonds are kept by default, cis/trans only when asked
-        text = (f'! GOAT XTB2{alpb}\n%goat\n  FreezeCisTrans true\nend\n%maxcore {c.maxcore}\n'
+        name = nxt('goat')
+        # bonds are kept by default, cis/trans only when asked, and FreezeCisTrans misses the half-double bonds of a
+        # delocalised cation (it turned an exocyclic C=C of a betaxanthin round), so each drawn one is held as well
+        hold = ''.join(f'    {{D {i} {j} {k} {l} {v:.0f} C}}\n' for i, j, k, l, v in double_bonds)
+        hold = f'%geom\n  Constraints\n{hold}  end\nend\n' if hold else ''
+        text = (f'! GOAT XTB2{alpb}\n%goat\n  FreezeCisTrans true\nend\n{hold}%maxcore {c.maxcore}\n'
                 f'%pal nprocs {c.nprocs} end\n' + _geom(c, geom))
         out.append(Step(name, 'conformer search (GOAT, xTB)', text))
         geom = name + '.globalminimum.xyz'

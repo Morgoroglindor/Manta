@@ -294,3 +294,24 @@ def test_running_time_leaves_out_the_queue(tmp_path, monkeypatch):
                                          '2000 QUEUED\n5000 START 1_opt\n5030 OK 1_opt\n5030 DONE\n')
     monkeypatch.setattr(runner, 'alive', lambda *a: False)
     assert runner.status(str(tmp_path)) == ('done', '', 90)
+
+
+def test_double_bonds_are_held_and_checked(tmp_path):
+    smi = 'C/[NH+]=C/C=C1/C=C(C(=O)[O-])N[C@H](C(=O)[O-])C1'
+    s = structure.build3d(structure.from_smiles(smi)[0])
+    held = structure.double_bonds(s)
+    assert len(held) == 2 and held[0][:3] == (0, 1, 2) and held[0][4] == 180            # iminium and exocyclic C=C
+    text = protocols.steps(protocols.Calc(conformers=True), 0, held)[0].text
+    assert text.count('{D ') == 2 and '{D 0 1 2 3 180 C}' in text
+    f = tmp_path / 'a.xyz'
+    f.write_text(s.xyz_text())
+    assert structure.shape_notes(smi, str(f)) == []
+    other = 'C/[NH+]=C/C=C1\\C=C(C(=O)[O-])N[C@H](C(=O)[O-])C1'                          # the exocyclic bond the other way
+    assert 'another isomer' in structure.shape_notes(other, str(f))[0]
+
+
+def test_build_keeps_the_drawn_isomer_of_a_zwitterion(tmp_path):
+    smi = '[NH3+]c1ccc(/[NH+]=C/C=C2/C=C(C(=O)[O-])N[C@H](C(=O)[O-])C2)cc1'     # the ammonium pulls at a carboxylate
+    f = tmp_path / 'a.xyz'
+    f.write_text(structure.build3d(structure.from_smiles(smi)[0]).xyz_text())
+    assert structure.shape_notes(smi, str(f)) == []
