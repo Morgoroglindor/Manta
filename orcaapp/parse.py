@@ -65,6 +65,15 @@ def excitations(text):
     return sorted(out, key=lambda r: r[1])
 
 
+def ensemble(text):
+    """[(kcal/mol, % population)] of a GOAT conformer search, lowest first."""
+    i = text.rfind('# Final ensemble info #')
+    if i < 0:
+        return []
+    return [(float(e), float(p)) for e, p in
+            re.findall(r'^\s*\d+\s+(\d+\.\d+)\s+\d+\s+(\d+\.\d+)\s+\d+\.\d+\s*$', text[i:], re.M)]
+
+
 def steom_active(text):
     """Percentage active character of each STEOM root (the manual counts a root converged at >= 96 %)."""
     return [float(x) for x in re.findall(r'Percentage Active Character\s+(\d+\.\d+)', text)]
@@ -146,7 +155,7 @@ def step_result(job_dir, step):
     text = read(os.path.join(job_dir, step + '.out'))
     r = {'step': step, 'ran': bool(text), 'ok': terminated(text), 'error': '' if terminated(text) else error_line(text),
          'energy': final_energy(text), 'imaginary': imaginary(text), 'states': excitations(text),
-         'active': steom_active(text), 's2': s2(text)}
+         'active': steom_active(text), 's2': s2(text), 'ensemble': ensemble(text)}
     if 'opt' in step:
         r['converged'] = opt_converged(text)
     spec = os.path.join(job_dir, step + '.spectrum')

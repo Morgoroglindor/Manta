@@ -33,6 +33,7 @@ class Calc:
     maxcore: int = 1000
     solvent: str = 'water'                                  # '' = gas phase
     smd: bool = True                                        # SMD (else plain CPCM)
+    conformers: bool = False              # GOAT conformer search with xTB before everything else
     xtb_preopt: bool = True
     optimise: bool = True
     freq: bool = False
@@ -223,9 +224,15 @@ def steps(c, ram_mb=0):
         n += 1
         return f'{n}_{stem}'
 
-    if c.xtb_preopt and c.optimise:
+    alpb = f' ALPB({SOLVENTS.get(c.solvent, (c.solvent, c.solvent))[1]})' if c.solvent else ''
+    if c.conformers:
+        name = nxt('goat')                                  # bonds are kept by default, cis/trans only when asked
+        text = (f'! GOAT XTB2{alpb}\n%goat\n  FreezeCisTrans true\nend\n%maxcore {c.maxcore}\n'
+                f'%pal nprocs {c.nprocs} end\n' + _geom(c, geom))
+        out.append(Step(name, 'conformer search (GOAT, xTB)', text))
+        geom = name + '.globalminimum.xyz'
+    if c.xtb_preopt and c.optimise and not c.conformers:
         name = nxt('xtb_opt')
-        alpb = f' ALPB({SOLVENTS.get(c.solvent, (c.solvent, c.solvent))[1]})' if c.solvent else ''
         text = f'! XTB2 Opt{alpb}\n%geom maxiter 500 end\n' + _geom(c, geom)
         out.append(Step(name, 'xTB pre-optimisation', text, makes_geometry=True))
         geom = name + '.xyz'

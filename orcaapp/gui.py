@@ -230,6 +230,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.s = s
         self.mols = []
         self.mol = None
+        self.steps, self.editors = [], []
         self.preview_stale = True
         self.setWindowTitle(theme.APP_NAME)
         self.setWindowIcon(theme.icon())
@@ -317,7 +318,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.solvent = _combo(['gas phase'] + list(protocols.SOLVENTS), 'water')
         self.smd = QtWidgets.QCheckBox('SMD (else plain CPCM)')
         self.steps_box = {k: QtWidgets.QCheckBox(t) for k, t in (
-            ('xtb_preopt', 'xTB pre-optimisation'), ('optimise', 'DFT optimisation'), ('freq', 'Frequencies'),
+            ('conformers', 'Conformer search (GOAT)'), ('xtb_preopt', 'xTB pre-optimisation'), ('optimise', 'DFT optimisation'), ('freq', 'Frequencies'),
             ('tddft', 'TDDFT excited states'), ('esd', 'Vibronic band (ESD)'), ('steom', 'DLPNO-STEOM-CCSD'))}
         grid = QtWidgets.QGridLayout()
         for k, (key, cb) in enumerate(self.steps_box.items()):
@@ -398,7 +399,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.stale_label = QtWidgets.QLabel('')
         self.stale_label.setObjectName('muted')
         refresh = QtWidgets.QPushButton('Write the inputs again from the options')
-        refresh.clicked.connect(self.make_preview)
+        refresh.setToolTip('Drops your own edits')
+        refresh.clicked.connect(lambda: self.make_preview(keep_edits=False))
         only = QtWidgets.QPushButton('Create job folder only')
         only.clicked.connect(lambda: self.submit(run=False))
         run = self.run_btn = QtWidgets.QPushButton('Run')
@@ -544,8 +546,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.preview_stale = True
         self.make_preview()
 
-    def make_preview(self):
+    def edited(self):
+        """{step name: (text Manta wrote, text as edited)} of the inputs changed by hand."""
+        return {st.name: (st.text, e.toPlainText()) for st, e in zip(self.steps, self.editors)
+                if e.toPlainText().strip() != st.text.strip()}
+
+    def make_preview(self, keep_edits=True):
         c = self.calc()
+        mine, lost = self.edited() if keep_edits else {}, []
         own = protocols.has_own_dispersion(c.opt_functional)
         self.disp.setEnabled(not own)
         self.disp.setToolTip(f'{c.opt_functional} includes its own dispersion' if own else '')
@@ -553,7 +561,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.input_tabs.clear()
         self.editors = []
         for st in self.steps:
-            e = InputEditor(st.text, self.manual)
+            wrote, now = mine.get(st.name, ('', ''))
+            e = InputEditor(now if now and wrote == st.text else st.text, self.manual)
+            if now and wrote != st.text:                    # the options changed this very input
+                lost.append(st.name)
             e.lookup.connect(self.look_up)
             self.input_tabs.addTab(e, st.name)
             self.editors.append(e)
@@ -567,7 +578,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.check_blockers(c)
         self.notes.setText('\n'.join('• ' + n for n in notes))
         self.preview_stale = False
-        self.stale_label.setText(' → '.join(st.title for st in self.steps))
+        self.stale_label.setText(' → '.join(st.title for st in self.steps) +
+                                 (f'\nYour edits to {", ".join(lost)} were replaced: the options changed that input.'
+                                  if lost else ''))
 
     def check_blockers(self, c=None):
         self.blocked = protocols.blockers(c or self.calc(), self.s.ram_mb)
@@ -607,7 +620,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 return
             msg = f'Started in {d} ({how}). It keeps running if you close this window.'
             if self.s.system == 'WSL':
-                msg += '\n\nKeep a WSL window open: WSL stops every job when its last window closes.'
+                msg += '\n\nManta holds WSL open until the queue is empty. Shutting down Windows or "wsl --shutdown" stops it.'
             QtWidgets.QMessageBox.information(self, 'Job started', msg)
         else:
             QtWidgets.QMessageBox.information(self, 'Job folder written', f'{d}\n\nRun it with: bash {d}/run.sh')
@@ -762,6 +775,10 @@ class MainWindow(QtWidgets.QMainWindow):
                 bad = ideal is not None and val - ideal > 0.1
                 html.append(f"<br>&lt;S²&gt; = {val:.4f}" + (f" (ideal {ideal:.4f})" if ideal is not None else '') +
                             (f' <span style="color:{theme.RED}">spin contaminated</span>' if bad else ''))
+            if r['ensemble']:
+                near = sum(1 for e, _ in r['ensemble'] if e < 1)
+                html.append(f"<br>{len(r['ensemble'])} conformers, {near} within 1 kcal/mol; the lowest "
+                            f"({r['ensemble'][0][1]:.0f} % of the population by xTB) goes on")
             if r['imaginary'] is not None:
                 html.append('<br>imaginary modes: ' + (', '.join(f'{v:.1f}' for v in r['imaginary']) or 'none'))
             if r['states']:

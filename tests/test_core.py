@@ -211,3 +211,32 @@ def test_comparison_reads_saved_experiment(tmp_path):
     assert runner.comparison(str(tmp_path)) == []
     runner.set_experiment(str(d), 473.0)
     assert runner.comparison(str(tmp_path)) == [('j', 430.5, 473.0, 1.2, 'TDDFT')]
+
+
+def test_goat_step_feeds_the_optimisation():
+    st = protocols.steps(protocols.Calc(conformers=True))
+    assert [s.name for s in st] == ['1_goat', '2_opt', '3_tddft']
+    assert '1_goat.globalminimum.xyz' in st[1].text and 'FreezeCisTrans true' in st[0].text
+    out = """ # Final ensemble info #
+ Conformer     Energy     Degen.   % total   % cumul.
+        0     0.000\t     1      39.95      39.95
+        1     0.345\t     1      22.34      62.29
+"""
+    assert parse.ensemble(out) == [(0.0, 39.95), (0.345, 22.34)]
+
+
+def test_edited_input_survives_other_options(monkeypatch):
+    import pytest
+    monkeypatch.setenv('QT_QPA_PLATFORM', 'offscreen')
+    gui = pytest.importorskip('orcaapp.gui')
+    app = gui.QtWidgets.QApplication.instance() or gui.QtWidgets.QApplication([])
+    w = gui.MainWindow(settings.Settings.load())
+    w.timer.stop()
+    last = w.editors[-1]
+    last.setPlainText(last.toPlainText() + '# mine')
+    w.opt_conv.setCurrentIndex(1)                               # touches only the optimisation
+    assert w.editors[-1].toPlainText().endswith('# mine')
+    w.nroots.setValue(w.nroots.value() + 1)                     # touches this input: replaced, and said so
+    assert '# mine' not in w.editors[-1].toPlainText() and 'were replaced' in w.stale_label.text()
+    w.close()
+    del app
