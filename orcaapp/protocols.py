@@ -8,6 +8,8 @@ read the geometry the step before them made. ORCA 7 details learned the hard way
 No Qt here."""
 from dataclasses import dataclass, field, replace
 
+from .settings import RAM_SHARE
+
 SOLVENTS = {                                                # shown name: (ORCA CPCM/SMD name, xTB ALPB name)
     'water': ('water', 'water'), 'methanol': ('methanol', 'methanol'), 'ethanol': ('ethanol', 'ethanol'),
     'acetonitrile': ('acetonitrile', 'acetonitrile'), 'DMSO': ('DMSO', 'dmso'), 'acetone': ('acetone', 'acetone'),
@@ -264,7 +266,8 @@ def steps(c):
         scf = c.scf_conv if c.scf_conv in ('TightSCF', 'VeryTightSCF', 'ExtremeSCF') else 'TightSCF'  # a must for CC
         ri = 'RIJCOSX' if c.ri in ('ORCA default', 'RI-JK', 'RI-J only (pure DFT)') or c.gpu else \
             RI_MODES.get(c.ri, (c.ri,))[0]
-        text = (f'! STEOM-DLPNO-CCSD {c.steom_basis} def2-TZVP/C def2/J {ri} {scf} TightPNO{solv}\n'
+        corr = corr_aux(c.steom_basis) or 'def2-TZVP/C'
+        text = (f'! STEOM-DLPNO-CCSD {c.steom_basis} {corr} def2/J {ri} {scf} TightPNO{solv}\n'
                 f'%tddft\n  nroots {nr}\nend\n'
                 f'%mdci\n  nroots {nr}\n  DoRootWise true\n  OThresh 0.005\n  VThresh 0.005\n'
                 f'  TCutPNOSingles 1e-11\n  NDAV 400\nend\n' + _common(c, max(c.maxcore, 2000))
@@ -302,10 +305,11 @@ def blockers(c, ram_mb=0):
     if c.gpu and c.opt_functional.upper() in RANGE_SEPARATED and c.td_functional.upper() in RANGE_SEPARATED:
         out.append('GPU with only range-separated functionals: ORCA 7.0 gives wrong energies and no step could use '
                    'the GPU. Turn the GPU off.')
-    if ram_mb and c.nprocs * c.maxcore > ram_mb:
-        out.append(f'{c.nprocs} cores x {c.maxcore} MB = {c.nprocs * c.maxcore} MB, more than the whole RAM '
-                   f'({ram_mb} MB). Use at most {int(ram_mb * 0.78 // c.nprocs)} MB per core.')
-    if c.steom and ram_mb and c.nprocs * 2000 > ram_mb:
+    if ram_mb and c.nprocs * c.maxcore > RAM_SHARE * ram_mb:
+        out.append(f'{c.nprocs} cores x {c.maxcore} MB = {c.nprocs * c.maxcore} MB is more than {RAM_SHARE:.0%} of the '
+                   f'RAM ({ram_mb} MB), and ORCA can go past its limit (manual 2.5). Use at most '
+                   f'{int(ram_mb * RAM_SHARE // c.nprocs)} MB per core.')
+    if c.steom and ram_mb and c.nprocs * 2000 > RAM_SHARE * ram_mb:
         out.append(f'DLPNO-STEOM-CCSD needs at least 2000 MB per core: {c.nprocs} cores do not fit in {ram_mb} MB.')
     if c.nroots < 1 and (c.tddft or c.steom):
         out.append('Ask for at least one excited state.')
@@ -315,13 +319,16 @@ def blockers(c, ram_mb=0):
 def notes(c, ram_mb=0):
     """Advice on a Calc before it runs."""
     out = []
-    if c.tda and _is(c.td_functional, DOUBLE_HYBRIDS):
-        out.append('TDA with a double hybrid: the (D) correction is meant for full TDDFT; consider TDA off.')
     if c.td_functional.upper() == 'DSD-PBEP86' and c.tddft:
         out.append('ORCA applies DSD-PBEP86\'s (D) correction unscaled in TDDFT: results are unreliable.')
-    if c.steom and ram_mb and c.nprocs * max(c.maxcore, 2000) > 0.55 * ram_mb:
-        out.append('DLPNO-STEOM-CCSD uses at least 2000 MB per core and ORCA goes well past %maxcore (a 6 x 2000 MB '
-                   f'run peaked at 14.6 GB): use {max(1, int(0.55 * ram_mb // 2000))} cores or fewer.')
+    if c.steom and ram_mb and c.nprocs > max(1, int(0.45 * ram_mb // 2000)):
+        out.append('DLPNO-STEOM-CCSD uses at least 2000 MB per core and each process goes well past %maxcore (a '
+                   '27-atom dye with 4 cores needed over 13 GB, with 2500 or 3000 MB per core): use '
+                   f'{max(1, int(0.45 * ram_mb // 2000))} cores or fewer.')
+    if c.steom and c.solvent:
+        out.append('DLPNO-STEOM-CCSD: the solvent acts on the ground state only. The excited states get no solvent '
+                   'response (ORCA 7 accepts DoSolv here but the energies do not change), so states whose dipole grows '
+                   'on excitation come out too blue.')
     if c.steom:
         out.append('The manual recommends at least 8000 MB per core for coupled cluster; with less, ORCA batches the '
                    'work (slower) or stops asking for more MaxCore. Fewer cores with more memory each is safer.')

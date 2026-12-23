@@ -55,7 +55,7 @@ DLPNO-STEOM-CCSD always keeps TightSCF and RIJCOSX.
 Combinations that ORCA rejects or that give wrong numbers turn the Run button off and are listed in red under the
 options (`protocols.blockers`): RI-JK with def2/J, a /JK basis with RIJCOSX, integral, grid, convergence or dispersion
 keywords typed again under *Extra keywords*, NoRI with DLPNO, the GPU with only range-separated functionals, more
-memory than the machine has. Some are prevented when the inputs are written: functionals with their own dispersion
+than 80 % of the RAM (ORCA goes past `%maxcore`). Some are prevented when the inputs are written: functionals with their own dispersion
 (wB97X-D3, B97-3c, wB97M-V...) never get a second one, double hybrids always get a /C basis, and the GPU is used only in
 steps whose functional it handles correctly.
 
@@ -100,6 +100,10 @@ stops, so use fewer cores. A 6 x 2000 MB DLPNO-STEOM-CCSD run here peaked at 14.
 - ESD uses the LibXC form of B3LYP/PBE0 (the native one has no third derivative), gets a copy of the frequency Hessian
   (ESD renames the file it is given) and `HessFlag VG` (AHAS gave unphysical excited-state frequencies with SMD).
 - A step that segfaults is retried; an optimisation restarts from its last geometry.
+- ORCA ends normally when an optimisation runs out of cycles. The job then stops as failed ("2_opt not converged")
+  instead of computing spectra on that geometry; only the xTB pre-optimisation may end unconverged.
+- DLPNO-STEOM has no solvent response in the excited states: `DoSolv` is accepted but changes nothing (ORCA 7.0,
+  formaldehyde in water), so Manta leaves it out and says so.
 - On WSL: jobs stop when WSL shuts down, which happens when its last window closes. Keep one open, or set
   `vmIdleTimeout=-1` in `%UserProfile%\.wslconfig`.
 

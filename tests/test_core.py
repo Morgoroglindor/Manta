@@ -108,3 +108,33 @@ def test_manual_render():
     h = mdview.to_html('# **2.1 T**\n\n### ℹ **Note**\n\nUse _RIJCOSX_ .\n\n! B3LYP def2-SVP %tddft nroots 5 end * xyz 0 1')
     assert '<h1>2.1 T</h1>' in h and '<i>RIJCOSX</i>.' in h and 'Note' in h and '<pre>' in h
     assert '%tddft\n  nroots 5\nend' in h
+
+
+def test_manual_audit():
+    B, N = protocols.blockers, protocols.notes
+    assert B(protocols.Calc(nprocs=12, maxcore=1300), 15704) and not B(protocols.Calc(nprocs=12, maxcore=1000), 15704)
+    assert not any('TDA' in n for n in N(protocols.Calc(tda=True)))         # (D) works with TDA too (manual 5.7.10)
+    c = protocols.Calc(steom=True, tddft=False)
+    assert 'def2-TZVPD def2-TZVPD/C def2/J' in protocols.steps(c)[-1].text
+    assert any('ground state only' in n for n in N(c))
+    c.solvent = ''
+    assert not any('ground state only' in n for n in N(c))
+
+
+def test_unconverged_optimisation_stops_the_job(tmp_path):
+    """Runs the real run.sh with a stand-in for ORCA."""
+    import subprocess
+    done, conv = 'echo "ORCA TERMINATED NORMALLY"', 'echo "THE OPTIMIZATION HAS CONVERGED"'
+    for case, bad, last in (('ok', 'none', 'DONE'), ('dft', '2_opt.inp', 'FAILED 2_opt not converged'),
+                            ('xtb', '1_xtb_opt.inp', 'DONE')):
+        d = tmp_path / case
+        d.mkdir()
+        orca = d / 'orca'
+        orca.write_text(f'#!/bin/bash\n[ "$1" = {bad} ] || {conv}\n{done}\n')
+        orca.chmod(0o755)
+        sh = runner.script(settings.Settings(system='Linux', orca_dir=str(d), mpi_dir='/usr/bin'),
+                           protocols.steps(protocols.Calc())).replace(runner.QUEUE_LOCK, str(d / 'lock'))
+        (d / 'run.sh').write_text(sh)
+        subprocess.run(['bash', str(d / 'run.sh')], timeout=20)
+        assert (d / 'status.log').read_text().splitlines()[-1].split(' ', 1)[1] == last
+        assert (d / '3_tddft.out').exists() == (case != 'dft')

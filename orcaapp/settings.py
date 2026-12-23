@@ -11,7 +11,7 @@ from dataclasses import asdict, dataclass, field
 
 CONFIG = os.path.expanduser('~/.config/manta/settings.json')
 OLD_CONFIG = os.path.expanduser('~/.config/orca-app/settings.json')     # before the app was named Manta
-RAM_SHARE = 0.78          # the manual: ORCA can use more than %MaxCore, so give it only 75-80 % of the physical memory
+RAM_SHARE = 0.8           # the manual: ORCA can use more than %MaxCore, so give it only 75-80 % of the physical memory
 CC_MAXCORE = 8000         # the manual: coupled cluster wants at least 8000 MB per core
 SYSTEMS = ('Linux', 'WSL', 'macOS', 'Windows')
 

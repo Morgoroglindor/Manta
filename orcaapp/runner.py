@@ -1,7 +1,8 @@
 """runner.py - writes a job folder (start.xyz, the inputs, run.sh, job.json) and runs it in the background so it
 survives the app closing: as a systemd user unit when there is one, else with setsid/nohup. Jobs wait for each other
 on a lock file, so only one ORCA run uses the cores at a time. run.sh retries a step that segfaulted, restarting an
-optimisation from its last geometry (ORCA 7's orca_guess_mpi crashes at random mid-optimisation). No Qt here."""
+optimisation from its last geometry (ORCA 7's orca_guess_mpi crashes at random mid-optimisation), and stops the job
+when the DFT optimisation runs out of cycles. No Qt here."""
 import json
 import os
 import re
@@ -39,10 +40,15 @@ def script(settings, steps):
              f'ORCA="{orca}"', 'echo $$ > run.pid', 'log() { echo "$(date +%s) $*" >> status.log; }',
              'log QUEUED', f'mkdir -p "{os.path.dirname(QUEUE_LOCK)}"',
              f'if command -v flock >/dev/null; then exec 9>"{QUEUE_LOCK}"; flock 9; fi',
-             'run_step() {', '  s=$1; opt=$2', '  log START $s',
+             'run_step() {', '  s=$1; opt=$2; must=$3', '  log START $s',
              '  for try in 1 2 3; do',
              '    "$ORCA" $s.inp > $s.out 2>&1',
-             '    if grep -q "ORCA TERMINATED NORMALLY" $s.out; then log OK $s; return 0; fi',
+             '    if grep -q "ORCA TERMINATED NORMALLY" $s.out; then',
+             '      # ORCA also ends normally when it runs out of cycles: do not build on that geometry',
+             '      if [ "$must" = 1 ] && ! grep -q "THE OPTIMIZATION HAS CONVERGED" $s.out; then',
+             '        log FAILED $s not converged; return 1',
+             '      fi',
+             '      log OK $s; return 0', '    fi',
              '    if grep -qE "Segmentation fault|signal 11" $s.out; then',
              '      cp $s.out $s.out.crash$try',
              '      if [ "$opt" = 1 ] && [ -s $s.xyz ]; then',
@@ -53,7 +59,8 @@ def script(settings, steps):
              '  log FAILED $s; return 1', '}']
     for st in steps:
         lines += st.before
-        lines.append(f'run_step {st.name} {1 if st.makes_geometry else 0} || exit 1')
+        lines.append(f'run_step {st.name} {1 if st.makes_geometry else 0} '
+                     f'{1 if st.makes_geometry and not st.name.endswith("xtb_opt") else 0} || exit 1')
     lines.append('log DONE')
     return '\n'.join(lines) + '\n'
 

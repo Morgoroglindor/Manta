@@ -559,8 +559,6 @@ class MainWindow(QtWidgets.QMainWindow):
                 notes.insert(0, spin)
             self.shell.setText(spin or self.mol.shell())
         self.check_blockers(c)
-        if not self.blocked and c.nprocs * c.maxcore > settings_mod.RAM_SHARE * (self.s.ram_mb or 1e9):
-            notes.append(f'{c.nprocs} x {c.maxcore} MB is more than the manual\'s 75-80 % of RAM ({self.s.ram_mb} MB): ORCA uses more than %maxcore.')
         self.notes.setText('\n'.join('• ' + n for n in notes))
         self.preview_stale = False
         self.stale_label.setText(' → '.join(st.title for st in self.steps))
@@ -742,7 +740,10 @@ class MainWindow(QtWidgets.QMainWindow):
             if r['energy'] is not None:
                 html.append(f"<br>E = {r['energy']:.6f} Eh")
             if r.get('converged') is False and r['ok']:
-                html.append(f'<br><span style="color:{theme.RED}">optimisation did not converge</span>')
+                html.append('<br>did not fully converge (only a starting point for the DFT optimisation)'
+                            if st['name'].endswith('xtb_opt') else
+                            f'<br><span style="color:{theme.RED}">optimisation did not converge</span>: open '
+                            f'{st["name"]}.xyz as the structure and run it again to continue from the last geometry')
             if r.get('s2'):
                 val, ideal = r['s2']
                 bad = ideal is not None and val - ideal > 0.1
