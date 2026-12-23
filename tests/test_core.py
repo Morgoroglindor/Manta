@@ -1,4 +1,5 @@
 """Checks of the parts without Qt: 3D building, the inputs the presets write, the run script, output parsing."""
+import math
 import os
 
 from orcaapp import parse, protocols, runner, settings, structure
@@ -262,3 +263,34 @@ def test_conjugated_chain_is_built_extended():
         c.SetAtomPosition(i, Point3D(*p))
     assert abs(T.GetDihedralDeg(c, *h)) > 175 and 'extended' in s.method
     assert 'extended' not in structure.build3d(structure.from_smiles('CC(=O)NC')[0]).method
+
+
+def test_shape_notes_find_folded_chain_and_stacking(tmp_path):
+    from rdkit.Chem import rdMolTransforms as T
+    smi = 'c1ccccc1/[NH+]=C/C=C1/C=C(C(=O)[O-])N[C@H](C(=O)[O-])C1'
+    s = structure.build3d(structure.from_smiles(smi)[0])
+    f = tmp_path / 'a.xyz'
+    f.write_text(s.xyz_text())
+    assert structure.shape_notes(smi, str(f)) == []
+    c = s.mol.GetConformer(s.mol.GetConformers()[0].GetId())
+    for i, a in enumerate(s.xyz):
+        c.SetAtomPosition(i, a[1:])
+    T.SetDihedralDeg(c, *s.mol.GetSubstructMatch(structure.CHAIN), 10.0)
+    s.xyz = structure.coords(s.mol, c.GetId())
+    f.write_text(s.xyz_text())
+    assert 'folded' in structure.shape_notes(smi, str(f))[0]
+    # two benzenes face to face: stacked at 3.4 Å, apart at 5 Å
+    ring = [(el, r * math.cos(k * math.pi / 3), r * math.sin(k * math.pi / 3)) for el, r in (('C', 1.39), ('H', 2.48))
+            for k in range(6)]
+    for gap, stacked in ((3.4, True), (5.0, False)):
+        f.write_text('24\n\n' + ''.join(f'{el} {x:.4f} {y:.4f} {z}\n' for z in (0, gap) for el, x, y in ring))
+        assert bool(structure.shape_notes('c1ccccc1.c1ccccc1', str(f))) == stacked
+    assert structure.shape_notes('', str(f)) == [] and structure.shape_notes('CCO', str(f)) == []
+
+
+def test_running_time_leaves_out_the_queue(tmp_path, monkeypatch):
+    (tmp_path / 'job.json').write_text('{"launcher": "systemd", "unit": "x"}')
+    (tmp_path / 'status.log').write_text('100 QUEUED\n1000 START 1_opt\n1060 FAILED cancelled\n'
+                                         '2000 QUEUED\n5000 START 1_opt\n5030 OK 1_opt\n5030 DONE\n')
+    monkeypatch.setattr(runner, 'alive', lambda *a: False)
+    assert runner.status(str(tmp_path)) == ('done', '', 90)

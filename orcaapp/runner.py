@@ -13,6 +13,7 @@ import time
 
 from . import parse
 from . import settings as settings_mod
+from . import structure as structure_mod
 
 QUEUE_LOCK = os.path.expanduser('~/.local/state/manta/queue.lock')
 
@@ -157,6 +158,16 @@ def comparison(jobs_dir):
     return out
 
 
+def job_shape(d):
+    """structure.shape_notes of a job's last DFT-optimised geometry; [] when it has none."""
+    meta = read_meta(d) or {}
+    for st in reversed(meta.get('steps', [])):
+        geo = os.path.join(d, st['name'] + '.xyz')
+        if 'opt' in st['name'] and not st['name'].endswith('xtb_opt') and os.path.exists(geo):
+            return structure_mod.shape_notes(meta.get('smiles'), geo)
+    return []
+
+
 def _systemd_user():
     if not shutil.which('systemd-run'):
         return False
@@ -247,21 +258,30 @@ def alive(d, meta=None):
 
 
 def status(d):
-    """(state, current step, seconds running) with state one of: new, queued, running, done, failed, stopped."""
+    """(state, current step, seconds of work, or of waiting while queued) with state one of: new, queued, running, done, failed, stopped."""
     meta = read_meta(d) or {}
     lines = [l.split() for l in open(os.path.join(d, 'status.log'))] if os.path.exists(
         os.path.join(d, 'status.log')) else []
     if not lines:
         return ('new' if not meta.get('launcher') else ('queued' if alive(d, meta) else 'stopped')), '', 0
-    t0 = float(lines[0][0])
     last = lines[-1]
     word, step = last[1], (last[2] if len(last) > 2 else '')
-    elapsed = (float(last[0]) if word in ('DONE', 'FAILED') else time.time()) - t0
+    live = alive(d, meta)
+    elapsed, t0 = 0, None                                   # every run from its first step to its end, without the queue
+    for i, l in enumerate(lines):
+        if l[1] == 'START' and t0 is None:
+            t0 = float(l[0])
+        if t0 is not None and (l is last or lines[i + 1][1] == 'QUEUED'):
+            now = l is last and live and word not in ('DONE', 'FAILED')
+            elapsed += (time.time() if now else float(l[0])) - t0
+            t0 = None
+    if word == 'QUEUED' and live:
+        elapsed = time.time() - float(last[0])
     if word == 'DONE':
         return 'done', '', elapsed
     if word == 'FAILED':
         return 'failed', step, elapsed
-    if not alive(d, meta):
+    if not live:
         return 'stopped', step, elapsed
     return ('queued' if word == 'QUEUED' else 'running'), step, elapsed
 

@@ -772,6 +772,10 @@ class MainWindow(QtWidgets.QMainWindow):
                             if st['name'].endswith('xtb_opt') else
                             f'<br><span style="color:{theme.RED}">optimisation did not converge</span>: '
                             'the job goes on from its last geometry with Start / continue')
+            geo = os.path.join(d, st['name'] + '.xyz')
+            if 'converged' in r and r['ok'] and not st['name'].endswith('xtb_opt') and os.path.exists(geo):
+                html += [f'<br><span style="color:{theme.RED}">Check the shape:</span> {n}'
+                         for n in structure.shape_notes(meta.get('smiles'), geo)]
             if r.get('s2'):
                 val, ideal = r['s2']
                 bad = ideal is not None and val - ideal > 0.1
@@ -852,8 +856,9 @@ class MainWindow(QtWidgets.QMainWindow):
         dlg.setWindowTitle('Compare with experiment')
         dlg.resize(980, 520)
         lay = QtWidgets.QVBoxLayout(dlg)
-        head = ['Job', 'Calculated nm', 'Measured nm', 'Error eV', 'f', 'Method']
-        cells = [[n, f'{c:.1f}', f'{e:g}', f'{err:+.2f}', f'{r[3]:.3f}', r[4]] for (n, c, e, err), r in zip(table, rows)]
+        head = ['Job', 'Calculated nm', 'Measured nm', 'Error eV', 'f', 'Shape', 'Method']
+        notes = [runner.job_shape(os.path.join(self.s.jobs_dir, r[0])) for r in rows]
+        cells = [[n, f'{c:.1f}', f'{e:g}', f'{err:+.2f}', f'{r[3]:.3f}', 'check' if note else '', r[4]] for (n, c, e, err), r, note in zip(table, rows, notes)]
         t = QtWidgets.QTableWidget(len(cells), len(head))
         t.setHorizontalHeaderLabels(head)
         t.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -861,10 +866,13 @@ class MainWindow(QtWidgets.QMainWindow):
         for i, row in enumerate(cells):
             for j, v in enumerate(row):
                 t.setItem(i, j, QtWidgets.QTableWidgetItem(v))
+                t.item(i, j).setToolTip(' '.join(notes[i]))
         t.resizeColumnsToContents()
         lay.addWidget(t, 1)
         lay.addWidget(_wrap(f'{len(cells)} jobs: mean error {mean:+.2f} eV, mean absolute error {mae:.2f} eV. Positive: '
-                            'calculated too blue. These are vertical energies set against band maxima.'))
+                            'calculated too blue. These are vertical energies set against band maxima.' +
+                            (' Rows marked "check" have a folded chain or a stacked ring, so good agreement there may be '
+                             'an accident: point at the row for the reason.' if any(notes) else '')))
         save = QtWidgets.QPushButton('Save as CSV…')
 
         def write():

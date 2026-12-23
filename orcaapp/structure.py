@@ -6,6 +6,7 @@ import os
 import sys
 from dataclasses import dataclass, field
 
+import numpy as np
 from rdkit import Chem, RDLogger
 from rdkit.Chem import AllChem, Descriptors, rdMolDescriptors, rdMolTransforms
 
@@ -261,6 +262,63 @@ def guessed_stereo(drawn, mol, conf_id):
         return ''
     return ('The drawing leaves stereochemistry open: ' + ', '.join(out) + '. The wrong E/Z isomer changes the spectrum: '
             'draw the one you mean (in SMILES with / and \\, or @).')
+
+
+def _mapped(smiles, path):
+    """(drawing without H, its atom numbers in the XYZ, coordinates), matched by connectivity alone, or None."""
+    from rdkit.Chem import rdDetermineBonds
+    drawn, geo = Chem.MolFromSmiles(smiles or ''), Chem.MolFromXYZFile(path)
+    if drawn is None or geo is None:
+        return None
+    rdDetermineBonds.DetermineConnectivity(geo)
+    q = Chem.RWMol()
+    for a in drawn.GetAtoms():
+        q.AddAtom(Chem.AtomFromSmarts(f'[#{a.GetAtomicNum()}]'))
+    for b in drawn.GetBonds():
+        q.AddBond(b.GetBeginAtomIdx(), b.GetEndAtomIdx(), Chem.BondType.SINGLE)
+        q.ReplaceBond(q.GetNumBonds() - 1, Chem.BondFromSmarts('~'))
+    hit = geo.GetSubstructMatch(q)
+    return (drawn, hit, geo.GetConformer().GetPositions()) if hit else None
+
+
+def shape_notes(smiles, path):
+    """What in an optimised geometry can shift the spectrum without anyone noticing: a conjugated chain folded to s-cis,
+    or a ring lying on another part of the pi system. A list of sentences."""
+    found = _mapped(smiles, path)
+    if not found:
+        return []
+    mol, at, xyz = found
+    out, seen = [], set()
+    for h in mol.GetSubstructMatches(CHAIN):
+        if (mid := frozenset(h[1:3])) in seen:
+            continue
+        seen.add(mid)
+        a, b, c, d = (xyz[at[i]] for i in h)
+        n1, n2 = np.cross(b - a, c - b), np.cross(c - b, d - c)
+        t = float(np.degrees(np.arccos(np.clip(n1 @ n2 / np.linalg.norm(n1) / np.linalg.norm(n2), -1, 1))))
+        if t < 90:
+            out.append(f'The conjugated chain is folded (s-cis, torsion {t:.0f}°). The folded form usually absorbs further '
+                       'to the red than the extended one (180°): check that it is the one you mean.')
+        elif t < 150:
+            out.append(f'The conjugated chain is twisted (torsion {t:.0f}°, flat is 180°).')
+    # pi units: atoms joined by conjugated bonds; a ring stacked on another unit has most of its atoms close to it
+    unit = list(range(mol.GetNumAtoms()))
+    for b in mol.GetBonds():
+        if b.GetIsConjugated():
+            i, j = unit[b.GetBeginAtomIdx()], unit[b.GetEndAtomIdx()]
+            unit = [i if u == j else u for u in unit]
+    for ring in mol.GetRingInfo().AtomRings():
+        if not all(mol.GetAtomWithIdx(i).GetIsAromatic() for i in ring):
+            continue
+        for u in {x for x in unit if unit.count(x) >= 4} - {unit[ring[0]]}:
+            other = xyz[[at[i] for i in range(len(unit)) if unit[i] == u]]
+            near = [np.linalg.norm(other - xyz[at[i]], axis=1).min() for i in ring]
+            if sum(x < 3.8 for x in near) >= 4:
+                out.append(f'An aromatic ring lies on another part of the π system (closest contact {min(near):.1f} Å). '
+                           'Stacking shifts and weakens bands, and conformer searches with an implicit solvent favour it: '
+                           'compare with a stretched-out conformer.')
+                break
+    return out
 
 
 def heavy_atoms(s):
