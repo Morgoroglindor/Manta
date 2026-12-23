@@ -851,14 +851,17 @@ class MainWindow(QtWidgets.QMainWindow):
             QtWidgets.QMessageBox.information(self, 'Compare with experiment', 'No finished spectrum has a measured value '
                                               'yet. Select a job and fill in "Experimental λmax" below its spectrum.')
             return
-        table, mean, mae = parse.compare([r[:3] for r in rows])
+        table = parse.compare([r[:3] for r in rows])[0]
         dlg = QtWidgets.QDialog(self)
         dlg.setWindowTitle('Compare with experiment')
         dlg.resize(980, 520)
         lay = QtWidgets.QVBoxLayout(dlg)
         head = ['Job', 'Calculated nm', 'Measured nm', 'Error eV', 'f', 'Shape', 'Method']
         notes = [runner.job_shape(os.path.join(self.s.jobs_dir, r[0])) for r in rows]
-        cells = [[n, f'{c:.1f}', f'{e:g}', f'{err:+.2f}', f'{r[3]:.3f}', 'check' if note else '', r[4]] for (n, c, e, err), r, note in zip(table, rows, notes)]
+        good = [r[:3] for r, note in zip(rows, notes) if not note]
+        _, mean, mae = parse.compare(good)
+        cells = [[n, f'{c:.1f}', f'{e:g}', f'{err:+.2f}', f'{r[3]:.3f}', 'check' if note else '', r[4]]
+                 for (n, c, e, err), r, note in zip(table, rows, notes)]
         t = QtWidgets.QTableWidget(len(cells), len(head))
         t.setHorizontalHeaderLabels(head)
         t.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -869,10 +872,10 @@ class MainWindow(QtWidgets.QMainWindow):
                 t.item(i, j).setToolTip(' '.join(notes[i]))
         t.resizeColumnsToContents()
         lay.addWidget(t, 1)
-        lay.addWidget(_wrap(f'{len(cells)} jobs: mean error {mean:+.2f} eV, mean absolute error {mae:.2f} eV. Positive: '
-                            'calculated too blue. These are vertical energies set against band maxima.' +
-                            (' Rows marked "check" have a folded chain or a stacked ring, so good agreement there may be '
-                             'an accident: point at the row for the reason.' if any(notes) else '')))
+        average = (f'{len(good)} jobs: mean error {mean:+.2f} eV, mean absolute error {mae:.2f} eV. ' if good else '')
+        lay.addWidget(_wrap(average + 'Positive: calculated too blue. These are vertical energies set against band maxima.' +
+                            (' Rows marked "check" are left out of the average: a folded or twisted chain or a stacked ring '
+                             'can make good agreement an accident. Point at the row for the reason.' if any(notes) else '')))
         save = QtWidgets.QPushButton('Save as CSV…')
 
         def write():
