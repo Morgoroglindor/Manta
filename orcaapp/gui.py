@@ -1,5 +1,7 @@
 """gui.py - the window: Structure (open a Kekulex drawing, MOL/SDF, SMILES or XYZ; build 3D), Calculation (a preset,
 its options, the inputs it will write), Jobs (the queue and the results of a job, with the spectrum)."""
+import csv
+import math
 import os
 import subprocess
 import time
@@ -186,8 +188,9 @@ class SpectrumPlot(FigureCanvasQTAgg):
         super().__init__(self.fig)
         self.ax = self.fig.add_subplot()
 
-    def show(self, curves, sticks=(), exp_nm=None):
-        """curves: [(label, [(nm, y)])]; sticks: [(nm, f)] for the first curve; exp_nm: a line at the experiment."""
+    def show(self, curves, sticks=(), exp_nm=None, absolute=False):
+        """curves: [(label, [(nm, y)])]; sticks: [(nm, f)] for the first curve; exp_nm: a line at the experiment;
+        absolute: y is a molar absorptivity, else it is relative with maximum 1."""
         ax = self.ax
         ax.clear()
         if not curves:
@@ -198,6 +201,9 @@ class SpectrumPlot(FigureCanvasQTAgg):
             return
         ax.set_axis_on()
         theme.style_axes(ax)
+        if absolute:
+            curves = [(lab, [(x, y / 1000) for x, y in pts]) for lab, pts in curves]
+        height = (max((p[1] for _, pts in curves for p in pts), default=0) or 1) if absolute else 1
         for k, (label, pts) in enumerate(curves):
             col = theme.PLOT_COLOURS[k % len(theme.PLOT_COLOURS)]
             ax.plot([p[0] for p in pts], [p[1] for p in pts], label=label, color=col, lw=2,
@@ -205,14 +211,14 @@ class SpectrumPlot(FigureCanvasQTAgg):
         if sticks:
             top = max(f for _, f in sticks) or 1
             for nm, f in sticks:
-                ax.vlines(nm, 0, f / top, color=theme.FAINT, lw=1.2)
+                ax.vlines(nm, 0, height * f / top, color=theme.FAINT, lw=1.2)
         if exp_nm:
             ax.axvline(exp_nm, color=theme.TEXT, ls=(0, (4, 3)), lw=1)
-            ax.annotate(f'experiment {exp_nm:g} nm', (exp_nm, 1.04), xytext=(5, 0), textcoords='offset points',
+            ax.annotate(f'experiment {exp_nm:g} nm', (exp_nm, 1.04 * height), xytext=(5, 0), textcoords='offset points',
                         color=theme.TEXT, fontsize=theme.SIZE - 1.5, family=theme.FAMILY, va='center')
         ax.set_xlabel('Wavelength (nm)', family=theme.FAMILY, fontsize=theme.SIZE - 1)
-        ax.set_ylabel('Relative absorbance', family=theme.FAMILY, fontsize=theme.SIZE - 1)
-        ax.set_ylim(0, 1.1)
+        ax.set_ylabel('ε (10³ L mol⁻¹ cm⁻¹)' if absolute else 'Relative absorbance', family=theme.FAMILY, fontsize=theme.SIZE - 1)
+        ax.set_ylim(0, 1.1 * height)
         if len(curves) > 1:                                 # one series needs no legend
             ax.legend(frameon=False, prop={'family': theme.FAMILY, 'size': theme.SIZE - 1.5}, loc='upper left')
         self.draw_idle()
@@ -543,7 +549,7 @@ class MainWindow(QtWidgets.QMainWindow):
         own = protocols.has_own_dispersion(c.opt_functional)
         self.disp.setEnabled(not own)
         self.disp.setToolTip(f'{c.opt_functional} includes its own dispersion' if own else '')
-        self.steps = protocols.steps(c)
+        self.steps = protocols.steps(c, self.s.ram_mb)
         self.input_tabs.clear()
         self.editors = []
         for st in self.steps:
@@ -624,7 +630,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.table.itemSelectionChanged.connect(self.show_result)
         b_refresh = QtWidgets.QPushButton('Refresh')
         b_refresh.clicked.connect(self.refresh_jobs)
-        b_run = QtWidgets.QPushButton('Start / restart')
+        b_run = QtWidgets.QPushButton('Start / continue')
+        b_run.setToolTip('Finished steps are kept; an unfinished optimisation goes on from its last geometry')
         b_run.clicked.connect(self.restart_job)
         b_cancel = QtWidgets.QPushButton('Cancel')
         b_cancel.setObjectName('danger')
@@ -632,7 +639,9 @@ class MainWindow(QtWidgets.QMainWindow):
         b_open = QtWidgets.QPushButton('Open folder')
         b_open.clicked.connect(self.open_folder)
         tl.addWidget(self.table)
-        tl.addWidget(_row(b_refresh, b_run, b_cancel, b_open, None))
+        b_cmp = QtWidgets.QPushButton('Compare with experiment…')
+        b_cmp.clicked.connect(self.compare_dialog)
+        tl.addWidget(_row(b_refresh, b_run, b_cancel, b_open, b_cmp, None))
         bottom = QtWidgets.QSplitter()
         self.result_text = QtWidgets.QTextBrowser()
         plot_w = QtWidgets.QWidget()
@@ -645,7 +654,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.exp_nm.setRange(0, 2000)
         self.exp_nm.setSuffix(' nm')
         self.exp_nm.setSpecialValueText('none')
-        self.exp_nm.valueChanged.connect(self.show_result)
+        self.exp_nm.setKeyboardTracking(False)              # 4, 47, 473: only the finished number counts
+        self.exp_nm.valueChanged.connect(self.experiment_changed)
         self.width_ev = QtWidgets.QDoubleSpinBox()
         self.width_ev.setRange(0.05, 1.0)
         self.width_ev.setSingleStep(0.05)
@@ -727,8 +737,11 @@ class MainWindow(QtWidgets.QMainWindow):
                 f"{meta.get('molecule')} {meta.get('formula')}, charge {meta.get('charge')}, "
                 f"multiplicity {meta.get('mult')}<br>start geometry: {meta.get('geometry')}<br>"
                 f"<b>{state}</b> {step}<br>"]
-        curves, sticks = [], []
-        exp = self.exp_nm.value() or None
+        curves, sticks, weak = [], [], None
+        exp = meta.get('exp_nm')
+        self.exp_nm.blockSignals(True)
+        self.exp_nm.setValue(exp or 0)
+        self.exp_nm.blockSignals(False)
         for st in meta.get('steps', []):
             r = parse.step_result(d, st['name'])
             html.append(f"<p><b>{st['name']}</b> – {st['title']}: ")
@@ -742,8 +755,8 @@ class MainWindow(QtWidgets.QMainWindow):
             if r.get('converged') is False and r['ok']:
                 html.append('<br>did not fully converge (only a starting point for the DFT optimisation)'
                             if st['name'].endswith('xtb_opt') else
-                            f'<br><span style="color:{theme.RED}">optimisation did not converge</span>: open '
-                            f'{st["name"]}.xyz as the structure and run it again to continue from the last geometry')
+                            f'<br><span style="color:{theme.RED}">optimisation did not converge</span>: '
+                            'the job goes on from its last geometry with Start / continue')
             if r.get('s2'):
                 val, ideal = r['s2']
                 bad = ideal is not None and val - ideal > 0.1
@@ -756,13 +769,22 @@ class MainWindow(QtWidgets.QMainWindow):
                 for s_, ev, nm, f in r['states'][:10]:
                     html.append(f'<tr><td>{s_}</td><td>{ev:.3f}</td><td>{nm:.1f}</td><td>{f:.3f}</td></tr>')
                 html.append('</table>')
-                bright = max(r['states'][:3], key=lambda x: x[3])
+                bright = parse.match_state(r['states'], exp)
+                top = max(x[3] for x in r['states'])
                 if exp:
                     err = bright[1] - parse.NM_EV / exp
-                    html.append(f"brightest low state {bright[2]:.1f} nm; vs experiment {exp:g} nm: "
+                    html.append(f"state {bright[0]} ({bright[2]:.1f} nm, the strongest near the measured band) vs experiment {exp:g} nm: "
                                 f"{err:+.2f} eV")
                 if 'esd' not in st['name']:                 # the ESD run's own TDDFT is shown as its band
-                    curves.append((st['title'].split(' (')[0], parse.broaden(r['states'], self.width_ev.value())))
+                    eps = parse.epsilon(r['states'], self.width_ev.value(), hi=max(800, r['states'][0][2] + 150))
+                    peak = max(y for _, y in eps)
+                    curves.append((st['title'].split(' (')[0], eps))
+                    faint = bright if exp else r['states'][0]
+                    if 1e-7 < faint[3] < 0.05 * top and not weak:      # a forbidden band would be a flat line
+                        k = 10 ** round(math.log10(0.5 * top / faint[3]))
+                        near = [(nm, y * k) for nm, y in
+                                parse.epsilon([faint], self.width_ev.value(), hi=max(800, faint[2] + 150))]
+                        weak = (f'state {faint[0]}, ×{k}', near)
                     sticks = sticks or [(nm, f) for _, _, nm, f in r['states']]
             if r.get('active'):
                 low = [a for a in r['active'] if a < 96]
@@ -781,9 +803,59 @@ class MainWindow(QtWidgets.QMainWindow):
                     curves.append((st['title'].split(' (')[0].replace(' absorption band', ' band (ESD)'), [(1e7 / e, v / m) for e, v in spec if e > 0]))
             html.append('</p>')
         self.result_text.setHtml(''.join(html))
-        lo = min((p[0] for _, pts in curves for p in pts if p[1] > 0.02), default=200)
-        hi = max((p[0] for _, pts in curves for p in pts if p[1] > 0.02), default=800)
-        self.plot.show([(lab, [p for p in pts if lo - 30 <= p[0] <= hi + 30]) for lab, pts in curves], sticks, exp)
+        tall = {lab: 0.02 * max((p[1] for p in pts), default=0) for lab, pts in curves}
+        lo = min((p[0] for lab, pts in curves for p in pts if p[1] > tall[lab]), default=200)
+        hi = max((p[0] for lab, pts in curves for p in pts if p[1] > tall[lab]), default=800)
+        esd = any('(ESD)' in lab for lab, _ in curves)
+        if weak and not esd:
+            curves.append(weak)
+            hi = max(hi, max((p[0] for p in weak[1] if p[1] > 0.02 * peak), default=hi))
+        if esd:                                             # an ESD band has no absolute scale: compare shapes
+            curves = [(lab, [(x, y / (max((q for _, q in pts), default=0) or 1)) for x, y in pts])
+                      for lab, pts in curves]
+        self.plot.show([(lab, [p for p in pts if lo - 30 <= p[0] <= hi + 30]) for lab, pts in curves], sticks, exp,
+                       absolute=not esd)
+
+    def experiment_changed(self, nm):
+        d = self.selected_job()
+        if d:
+            runner.set_experiment(d, nm or None)
+            self.show_result()
+
+    def compare_dialog(self):
+        rows = runner.comparison(self.s.jobs_dir)
+        if not rows:
+            QtWidgets.QMessageBox.information(self, 'Compare with experiment', 'No finished spectrum has a measured value '
+                                              'yet. Select a job and fill in "Experimental λmax" below its spectrum.')
+            return
+        table, mean, mae = parse.compare([r[:3] for r in rows])
+        dlg = QtWidgets.QDialog(self)
+        dlg.setWindowTitle('Compare with experiment')
+        dlg.resize(980, 520)
+        lay = QtWidgets.QVBoxLayout(dlg)
+        head = ['Job', 'Calculated nm', 'Measured nm', 'Error eV', 'f', 'Method']
+        cells = [[n, f'{c:.1f}', f'{e:g}', f'{err:+.2f}', f'{r[3]:.3f}', r[4]] for (n, c, e, err), r in zip(table, rows)]
+        t = QtWidgets.QTableWidget(len(cells), len(head))
+        t.setHorizontalHeaderLabels(head)
+        t.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
+        t.verticalHeader().setVisible(False)
+        for i, row in enumerate(cells):
+            for j, v in enumerate(row):
+                t.setItem(i, j, QtWidgets.QTableWidgetItem(v))
+        t.resizeColumnsToContents()
+        lay.addWidget(t, 1)
+        lay.addWidget(_wrap(f'{len(cells)} jobs: mean error {mean:+.2f} eV, mean absolute error {mae:.2f} eV. Positive: '
+                            'calculated too blue. These are vertical energies set against band maxima.'))
+        save = QtWidgets.QPushButton('Save as CSV…')
+
+        def write():
+            path, _ = QtWidgets.QFileDialog.getSaveFileName(dlg, 'Save comparison', 'comparison.csv', 'CSV (*.csv)')
+            if path:
+                with open(path, 'w', newline='') as f:
+                    csv.writer(f).writerows([head] + cells)
+        save.clicked.connect(write)
+        lay.addWidget(_row(save, None))
+        dlg.exec()
 
     # ---- manual page --------------------------------------------------------------------------------------------
     def _manual_page(self):
@@ -887,9 +959,10 @@ class MainWindow(QtWidgets.QMainWindow):
         ver = settings_mod.orca_version(self.s.orca_dir)
         items = [f'ORCA {ver}' if ver else 'ORCA not found', f'{self.s.nprocs} cores, {self.s.maxcore} MB per core',
                  f'jobs in {self.s.jobs_dir}']
-        running = sum(1 for d in dirs[:30] if runner.status(d)[0] in ('running', 'queued'))
-        if running:
-            items.insert(0, f'{running} job{"s" if running > 1 else ""} running')
+        states = [runner.status(d)[0] for d in dirs[:30]]
+        busy = [f'{states.count(k)} {k}' for k in ('running', 'queued') if k in states]
+        if busy:
+            items.insert(0, ', '.join(busy))
         probs = self.s.problems()
         self.status.set_items(items, (probs[0] + '  (File > Settings)') if probs else '')
 

@@ -131,12 +131,21 @@ def _solv_block(c):
     return f'CPCM({orca_name})', ''
 
 
-def _common(c, maxcore=None, method_lines=(), fun=''):
+def dh_tddft_cores(c, ram_mb):
+    """(cores, MB per core) for double-hybrid TDDFT. Its (D) step needs more memory per process than an optimisation: a
+    45-atom molecule with 12 x 1000 MB was killed on 16 GB of RAM and 6 x 1500 MB went through."""
+    if not ram_mb or c.maxcore >= 1500:
+        return c.nprocs, c.maxcore
+    cores = min(c.nprocs, max(1, int(0.6 * ram_mb // 1500)))
+    return (cores, 1500) if cores < c.nprocs else (c.nprocs, c.maxcore)
+
+
+def _common(c, maxcore=None, method_lines=(), fun='', nprocs=None):
     lines = list(method_lines)
     if fun and gpu_ok(c, fun):
         lines.append('UseGPU true')
     method = '%method\n' + ''.join(f'  {l}\n' for l in lines) + 'end\n' if lines else ''
-    return method + f'%maxcore {maxcore or c.maxcore}\n%pal nprocs {c.nprocs} end\n'
+    return method + f'%maxcore {maxcore or c.maxcore}\n%pal nprocs {nprocs or c.nprocs} end\n'
 
 
 RI_KEYWORDS = ('RIJCOSX', 'RIJK', 'RI-JK', 'RIJONX', 'NORI', 'COSX26', 'RI', 'NOCOSX')
@@ -202,8 +211,8 @@ def _geom(c, path):
     return f'* xyzfile {c.charge} {c.mult} {path}\n'
 
 
-def steps(c):
-    """The chain of Steps for Calc c. The first reads start.xyz."""
+def steps(c, ram_mb=0):
+    """The chain of Steps for Calc c. The first reads start.xyz. ram_mb lets memory-hungry steps use fewer cores."""
     out = []
     geom = 'start.xyz'
     n = 0
@@ -242,8 +251,9 @@ def steps(c):
         out.append(Step(name, f'{c.opt_functional}/{c.opt_basis} single point', text))
     if c.tddft:
         name = nxt('tddft')
+        cores, mem = dh_tddft_cores(c, ram_mb) if _is(c.td_functional, DOUBLE_HYBRIDS) else (c.nprocs, c.maxcore)
         td = f'%tddft\n  Nroots {c.nroots}\n  TDA {"true" if c.tda else "false"}\nend\n'
-        text = _dft_line(c, c.td_functional, c.td_basis, '', disp=False) + td + _common(c, fun=c.td_functional) + block + _geom(c, geom)
+        text = _dft_line(c, c.td_functional, c.td_basis, '', disp=False) + td + _common(c, mem, fun=c.td_functional, nprocs=cores) + block + _geom(c, geom)
         out.append(Step(name, f'{c.td_functional}/{c.td_basis} TDDFT ({c.nroots} states)', text))
     if c.esd:
         name = nxt('esd')

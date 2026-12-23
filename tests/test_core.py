@@ -138,3 +138,76 @@ def test_unconverged_optimisation_stops_the_job(tmp_path):
         subprocess.run(['bash', str(d / 'run.sh')], timeout=20)
         assert (d / 'status.log').read_text().splitlines()[-1].split(' ', 1)[1] == last
         assert (d / '3_tddft.out').exists() == (case != 'dft')
+
+
+def _fake_job(d, orca_body):
+    import subprocess
+    orca = d / 'orca'
+    orca.write_text('#!/bin/bash\ns=${1%.inp}\necho "$s" >> calls\n' + orca_body)
+    orca.chmod(0o755)
+    steps = protocols.steps(protocols.Calc(nprocs=4))
+    for st in steps:
+        (d / (st.name + '.inp')).write_text(st.text)
+    (d / 'run.sh').write_text(runner.script(settings.Settings(system='Linux', orca_dir=str(d), mpi_dir='/usr/bin'),
+                                            steps).replace(runner.QUEUE_LOCK, str(d / 'lock')))
+
+    def run():
+        (d / 'calls').write_text('')
+        subprocess.run(['bash', str(d / 'run.sh')], timeout=20)
+        return (d / 'calls').read_text().split()
+    return run
+
+
+def test_restart_skips_finished_steps_and_resumes(tmp_path):
+    run = _fake_job(tmp_path, """
+echo 1 > $s.xyz
+[ -e good ] || [ $s != 2_opt ] && echo "THE OPTIMIZATION HAS CONVERGED"
+[ $s = 3_tddft ] && [ ! -e better ] && { touch $s.big.tmp.0; echo "some error"; exit 1; }
+echo "ORCA TERMINATED NORMALLY"
+""")
+    assert run() == ['1_xtb_opt', '2_opt']                                  # stops: not converged
+    (tmp_path / 'good').touch()
+    assert run() == ['2_opt', '3_tddft']                                    # goes on from the last geometry
+    assert '2_opt_restart.xyz' in (tmp_path / '2_opt.inp').read_text()
+    assert not (tmp_path / '3_tddft.big.tmp.0').exists()                    # scratch files of the failed step
+    (tmp_path / 'better').touch()
+    assert run() == ['3_tddft'] and (tmp_path / 'status.log').read_text().endswith('DONE\n')
+    assert run() == []
+
+
+def test_clean_scratch_keeps_results(tmp_path):
+    for n in ('a.PNO.tmp.0', 'a.V.tmp', 'a.out', 'a.gbw', 'a.tmpl'):
+        (tmp_path / n).write_text('x')
+    assert runner.clean_scratch(str(tmp_path)) == 2
+    assert sorted(os.listdir(tmp_path)) == ['a.gbw', 'a.out', 'a.tmpl']
+
+
+def test_double_hybrid_tddft_gets_memory():
+    st = protocols.steps(protocols.Calc(nprocs=12, maxcore=900), 15704)
+    assert 'nprocs 12' in st[1].text and '%maxcore 1500\n%pal nprocs 6 end' in st[2].text
+    assert 'nprocs 4' in protocols.steps(protocols.Calc(nprocs=4), 15704)[2].text
+    st = protocols.steps(protocols.Calc(nprocs=12, maxcore=900, td_functional='CAM-B3LYP'), 15704)
+    assert 'nprocs 12' in st[2].text
+
+
+def test_epsilon_area_and_match():
+    pts = parse.epsilon([(1, 2.5, 495.9, 1.0)], 0.3)
+    assert 60000 < max(y for _, y in pts) < 100000              # f = 1 with 0.3 eV width
+    cm = [(1e7 / nm, y) for nm, y in pts]
+    area = sum((a[0] - b[0]) * (a[1] + b[1]) / 2 for a, b in zip(cm, cm[1:]))
+    assert abs(4.319e-9 * area - 1) < 0.01                      # the area gives f back
+    states = [(1, 2.6, 477, 0.00001), (2, 4.9, 253, 0.00002), (3, 5.5, 225, 0.3)]
+    assert parse.match_state(states, 430)[0] == 1 and parse.match_state(states)[0] == 3
+    assert abs(parse.compare([('a', 430.5, 473)])[1] - 0.26) < 0.01
+
+
+def test_comparison_reads_saved_experiment(tmp_path):
+    d = tmp_path / 'j'
+    d.mkdir()
+    (d / '3_tddft.out').write_text('ABSORPTION SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS\n'
+                                   '  0-1A  ->  1-1A    2.880000   23228.8   430.5   1.200000000  17.0\n\n'
+                                   'ORCA TERMINATED NORMALLY\n')
+    runner.write_meta(str(d), {'name': 'j', 'created': 1, 'steps': [{'name': '3_tddft', 'title': 'TDDFT'}]})
+    assert runner.comparison(str(tmp_path)) == []
+    runner.set_experiment(str(d), 473.0)
+    assert runner.comparison(str(tmp_path)) == [('j', 430.5, 473.0, 1.2, 'TDDFT')]

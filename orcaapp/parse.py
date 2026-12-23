@@ -88,6 +88,38 @@ def esd_summary(text, spectrum):
     return (float(vert.group(1)) if vert else None, float(e00.group(1)) if e00 else None, top)
 
 
+def match_state(states, exp_nm=None, window_ev=0.8):
+    """The state to compare with a measured band: the strongest within window_ev of it (else the nearest one), so a weak
+    band is not mixed up with a strong one elsewhere. Without a measurement: the strongest of the lowest three."""
+    if not states:
+        return None
+    if not exp_nm:
+        return max(states[:3], key=lambda r: r[3])
+    e = NM_EV / exp_nm
+    near = [r for r in states if abs(r[1] - e) <= window_ev]
+    return max(near, key=lambda r: r[3]) if near else min(states, key=lambda r: abs(r[1] - e))
+
+
+def epsilon(states, width_ev=0.30, lo=200, hi=800, n=600):
+    """[(nm, molar absorptivity in L mol-1 cm-1)]: one Gaussian per state whose area is its oscillator strength
+    (f = 4.32e-9 x area over cm-1)."""
+    fwhm = width_ev * 8065.54
+    peak = 2 * math.sqrt(math.log(2) / math.pi) / fwhm / 4.319e-9
+    pts = []
+    for k in range(n):
+        nm = lo + (hi - lo) * k / (n - 1)
+        pts.append((nm, sum(f * peak * math.exp(-4 * math.log(2) * ((1e7 / nm - ev * 8065.54) / fwhm) ** 2)
+                            for _, ev, _, f in states)))
+    return pts
+
+
+def compare(rows):
+    """rows [(name, calculated nm, experimental nm)] -> ([(name, calc, exp, error eV)], mean error, mean |error|)."""
+    out = [(n, c, e, NM_EV / c - NM_EV / e) for n, c, e in rows]
+    k = len(out) or 1
+    return out, sum(r[3] for r in out) / k, sum(abs(r[3]) for r in out) / k
+
+
 def broaden(states, width_ev=0.25, lo=200, hi=800, n=600):
     """Gaussian-broadened spectrum on a nm grid: [(nm, relative intensity)] from [(state, eV, nm, f)]."""
     pts = []

@@ -79,6 +79,17 @@ ORCA can use more than `%MaxCore`, so cores x maxcore is kept under 78 % of the 
 4096 MB (ORCA's own default, enough for DFT). Coupled cluster wants at least 8000 MB per core: with less it batches or
 stops, so use fewer cores. A 6 x 2000 MB DLPNO-STEOM-CCSD run here peaked at 14.6 GB and was killed.
 
+A job may use at most 85 % of the RAM plus 1 GB of swap (systemd limit). A step that goes over it is killed on its own,
+without freezing the machine, and is tried again with half the processes. Double-hybrid TDDFT needs more memory per
+process than the optimisation before it, so on small machines that step gets fewer cores with 1500 MB each. Scratch files
+of failed and cancelled steps (tens of GB for STEOM) are deleted.
+
+## Results
+
+The spectrum is a molar absorptivity (area of each band = its oscillator strength); a nearly forbidden band also gets a
+magnified curve. The measured λmax is saved with the job and compared with the strongest state within 0.8 eV of it.
+**Compare with experiment** lists every job that has one, with the mean errors, and saves them as CSV.
+
 ## Presets
 
 | Preset | Steps |
@@ -100,12 +111,14 @@ stops, so use fewer cores. A 6 x 2000 MB DLPNO-STEOM-CCSD run here peaked at 14.
 - ESD uses the LibXC form of B3LYP/PBE0 (the native one has no third derivative), gets a copy of the frequency Hessian
   (ESD renames the file it is given) and `HessFlag VG` (AHAS gave unphysical excited-state frequencies with SMD).
 - A step that segfaults is retried; an optimisation restarts from its last geometry.
+- Start / continue on a stopped or failed job keeps the finished steps and resumes an optimisation from its last geometry.
+  A step whose .inp is newer than its .out (edited by hand) runs again, and so does everything after it.
 - ORCA ends normally when an optimisation runs out of cycles. The job then stops as failed ("2_opt not converged")
   instead of computing spectra on that geometry; only the xTB pre-optimisation may end unconverged.
 - DLPNO-STEOM has no solvent response in the excited states: `DoSolv` is accepted but changes nothing (ORCA 7.0,
   formaldehyde in water), so Manta leaves it out and says so.
-- On WSL: jobs stop when WSL shuts down, which happens when its last window closes. Keep one open, or set
-  `vmIdleTimeout=-1` in `%UserProfile%\.wslconfig`.
+- On WSL: jobs stop when WSL shuts down, which happens when its last window closes. Manta therefore holds a hidden
+  session open while a job is queued or running (`~/.local/state/manta/keep-awake.sh`).
 
 ## Develop
 

@@ -11,7 +11,57 @@ import signal
 import subprocess
 import time
 
+from . import parse
+from . import settings as settings_mod
+
 QUEUE_LOCK = os.path.expanduser('~/.local/state/manta/queue.lock')
+
+
+# One step of run.sh. $1 step, $2 = 1 if it makes a geometry, $3 = 1 if that geometry has to be converged.
+RUN_STEP = r'''
+oom() { f=/sys/fs/cgroup$(cut -d: -f3- /proc/self/cgroup 2>/dev/null | tail -1)/memory.events
+        [ -r "$f" ] && awk '$1=="oom_kill"{print $2}' "$f" || echo 0; }
+converged() { grep -q "THE OPTIMIZATION HAS CONVERGED" $1.out; }
+from_last_geometry() {     # restart an optimisation where it stopped
+  [ -s $1.xyz ] || return 0
+  cp $1.xyz ${1}_restart.xyz
+  sed -i.bak -E "s#^(\* *xyzfile +[-0-9]+ +[0-9]+ +).*#\1${1}_restart.xyz#" $1.inp
+}
+rerun=0
+run_step() {
+  s=$1; opt=$2; must=$3
+  if [ -s $s.out ]; then
+    if [ $rerun = 0 ] && [ ! $s.inp -nt $s.out ] && grep -q "ORCA TERMINATED NORMALLY" $s.out \
+       && { [ "$must" != 1 ] || converged $s; }; then log SKIP $s; return 0; fi      # done in an earlier run
+    [ "$opt" = 1 ] && [ $rerun = 0 ] && from_last_geometry $s
+  fi
+  rerun=1
+  log START $s
+  for try in 1 2 3; do
+    before=$(oom)
+    "$ORCA" $s.inp > $s.out 2>&1
+    if grep -q "ORCA TERMINATED NORMALLY" $s.out; then
+      # ORCA also ends normally when it runs out of cycles: do not build on that geometry
+      if [ "$must" = 1 ] && ! converged $s; then log FAILED $s not converged; return 1; fi
+      log OK $s; return 0
+    fi
+    rm -f $s.*tmp* ${s}_*tmp*          # a killed ORCA leaves its scratch files, up to tens of GB
+    cores=$(sed -nE 's/^%pal +nprocs +([0-9]+).*/\1/p' $s.inp)
+    if [ "$(oom)" -gt "$before" ] && [ "${cores:-1}" -gt 1 ]; then      # over the memory cap: fewer processes
+      cp $s.out $s.out.memory$try
+      sed -i -E "s/^(%pal +nprocs +)[0-9]+/\1$((cores / 2))/" $s.inp
+      [ "$opt" = 1 ] && from_last_geometry $s
+      log RETRY $s out of memory, now $((cores / 2)) cores; continue
+    fi
+    if grep -qE "Segmentation fault|signal 11" $s.out; then
+      cp $s.out $s.out.crash$try
+      [ "$opt" = 1 ] && from_last_geometry $s
+      log RETRY $s; continue
+    fi
+    break
+  done
+  log FAILED $s; return 1
+}'''.strip().splitlines()
 
 
 def safe_name(name):
@@ -40,23 +90,7 @@ def script(settings, steps):
              f'ORCA="{orca}"', 'echo $$ > run.pid', 'log() { echo "$(date +%s) $*" >> status.log; }',
              'log QUEUED', f'mkdir -p "{os.path.dirname(QUEUE_LOCK)}"',
              f'if command -v flock >/dev/null; then exec 9>"{QUEUE_LOCK}"; flock 9; fi',
-             'run_step() {', '  s=$1; opt=$2; must=$3', '  log START $s',
-             '  for try in 1 2 3; do',
-             '    "$ORCA" $s.inp > $s.out 2>&1',
-             '    if grep -q "ORCA TERMINATED NORMALLY" $s.out; then',
-             '      # ORCA also ends normally when it runs out of cycles: do not build on that geometry',
-             '      if [ "$must" = 1 ] && ! grep -q "THE OPTIMIZATION HAS CONVERGED" $s.out; then',
-             '        log FAILED $s not converged; return 1',
-             '      fi',
-             '      log OK $s; return 0', '    fi',
-             '    if grep -qE "Segmentation fault|signal 11" $s.out; then',
-             '      cp $s.out $s.out.crash$try',
-             '      if [ "$opt" = 1 ] && [ -s $s.xyz ]; then',
-             '        cp $s.xyz ${s}_restart.xyz',
-             '        sed -i.bak -E "s#^(\\* *xyzfile +[-0-9]+ +[0-9]+ +).*#\\1${s}_restart.xyz#" $s.inp',
-             '      fi',
-             '      log RETRY $s; continue', '    fi', '    break', '  done',
-             '  log FAILED $s; return 1', '}']
+             *RUN_STEP]
     for st in steps:
         lines += st.before
         lines.append(f'run_step {st.name} {1 if st.makes_geometry else 0} '
@@ -99,11 +133,75 @@ def read_meta(d):
         return None
 
 
+def set_experiment(d, nm):
+    """Remembers the measured band maximum of a job (None forgets it)."""
+    meta = read_meta(d)
+    if meta is not None and meta.get('exp_nm') != nm:
+        meta['exp_nm'] = nm
+        write_meta(d, meta)
+
+
+def comparison(jobs_dir):
+    """[(job, calculated nm, experimental nm, f, step title)] of every job with a measured value and a spectrum."""
+    out = []
+    for d in jobs(jobs_dir):
+        meta = read_meta(d) or {}
+        if not meta.get('exp_nm'):
+            continue
+        for st in reversed(meta.get('steps', [])):
+            r = parse.step_result(d, st['name'])
+            if r['ok'] and r['states'] and 'esd' not in st['name']:
+                s = parse.match_state(r['states'], meta['exp_nm'])
+                out.append((meta['name'], s[2], meta['exp_nm'], s[3], st['title']))
+                break
+    return out
+
+
 def _systemd_user():
     if not shutil.which('systemd-run'):
         return False
     r = subprocess.run(['systemctl', '--user', 'is-system-running'], capture_output=True, text=True)
     return r.stdout.strip() in ('running', 'degraded', 'starting')
+
+
+def memory_cap(ram_mb):
+    """systemd limits for a job: without them an ORCA step that needs more than the RAM can freeze the whole machine.
+    Only the ORCA process is killed, so run.sh lives on and tries again with fewer cores."""
+    if not ram_mb:
+        return []
+    return ['-p', f'MemoryMax={int(0.85 * ram_mb)}M', '-p', 'MemorySwapMax=1G', '-p', 'OOMPolicy=continue']
+
+
+def keep_wsl_awake():
+    """WSL ends the user session (and the jobs in it) with its last window. A hidden Windows process holds one open until
+    no Manta job is left. Returns whether it was started."""
+    ps = '/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe'
+    distro = os.environ.get('WSL_DISTRO_NAME', '')
+    if settings_mod.detect_system() != 'WSL' or not re.fullmatch(r'[\w.-]+', distro) or not os.path.exists(ps):
+        return False
+    path = os.path.join(os.path.dirname(QUEUE_LOCK), 'keep-awake.sh')
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'w') as f:
+        f.write('#!/bin/bash\n# Written by Manta: holds a WSL session open while a job is queued or running.\n'
+                f'exec 8>"{path}.lock"; flock -n 8 || exit 0\n'
+                'busy() { systemctl --user list-units "manta-*" --state=active,activating --no-legend | grep -q .; }\n'
+                'sleep 20\nwhile busy || { sleep 60; busy; }; do sleep 60; done\n')
+    try:
+        subprocess.run([ps, '-NoProfile', '-Command', 'Start-Process wsl.exe -WindowStyle Hidden -ArgumentList '
+                        f"'-d','{distro}','-e','bash','{path}'"], timeout=30, capture_output=True, cwd='/mnt/c')
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def clean_scratch(d):
+    """Deletes ORCA's temporary files of a job that is not running; returns the bytes freed."""
+    freed = 0
+    for n in os.listdir(d):
+        if re.search(r'\.tmp(\.|$)', n) and os.path.isfile(os.path.join(d, n)):
+            freed += os.path.getsize(os.path.join(d, n))
+            os.remove(os.path.join(d, n))
+    return freed
 
 
 def start(d):
@@ -112,8 +210,10 @@ def start(d):
     if _systemd_user():
         unit = 'manta-' + safe_name(meta['name']) + '-' + str(int(time.time()))
         subprocess.run(['systemd-run', '--user', '--quiet', f'--unit={unit}', f'--working-directory={d}',
+                        *memory_cap(settings_mod.ram_mb()),
                         'bash', os.path.join(d, 'run.sh')], check=True, capture_output=True)
         meta['launcher'], meta['unit'] = 'systemd', unit
+        keep_wsl_awake()
     else:
         subprocess.Popen(['bash', os.path.join(d, 'run.sh')], cwd=d, stdin=subprocess.DEVNULL,
                          stdout=open(os.path.join(d, 'run.log'), 'w'), stderr=subprocess.STDOUT,
@@ -177,6 +277,7 @@ def cancel(d):
                 os.killpg(pid, signal.SIGTERM)
             except OSError:
                 pass
+    clean_scratch(d)
     with open(os.path.join(d, 'status.log'), 'a') as f:
         f.write(f'{int(time.time())} FAILED cancelled\n')
 
