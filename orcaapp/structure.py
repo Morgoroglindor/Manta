@@ -178,6 +178,23 @@ def coords(mol, conf_id=-1):
     return [(a.GetSymbol(), *conf.GetAtomPosition(a.GetIdx())) for a in mol.GetAtoms()]
 
 
+def _separate_charges(mol):
+    """True for a zwitterion: + and - on atoms that are not neighbours (a nitro group or an N-oxide does not count)."""
+    own = [a for a in mol.GetAtoms() if a.GetFormalCharge()
+           and not any(b.GetFormalCharge() * a.GetFormalCharge() < 0 for b in a.GetNeighbors())]
+    return len({a.GetFormalCharge() > 0 for a in own}) == 2
+
+
+def _mmff(mol):
+    """MMFF94 parameters, or None. No electrostatics in a zwitterion: unscreened charges fold the molecule onto itself."""
+    if not AllChem.MMFFHasAllMoleculeParams(mol):
+        return None
+    props = AllChem.MMFFGetMoleculeProperties(mol)
+    if _separate_charges(mol):
+        props.SetMMFFEleTerm(False)
+    return props
+
+
 # X=C-C=Y with an open-chain middle bond: a polymethine or polyene. Not amides, esters or biaryls.
 CHAIN = Chem.MolFromSmarts('[#6,#7]=[#6;!R]-;!@[#6;!R]=[#6,#7]')
 
@@ -188,7 +205,7 @@ def extend_chains(mol, conf_id):
     which absorbs tens of nm further to the red. Returns how many bonds were set."""
     hits = {tuple(sorted(h[1:3])): h for h in mol.GetSubstructMatches(CHAIN)}
     conf = mol.GetConformer(conf_id)
-    props = AllChem.MMFFGetMoleculeProperties(mol) if AllChem.MMFFHasAllMoleculeParams(mol) else None
+    props = _mmff(mol)
     if not hits or props is None:
         return 0
     for h in hits.values():
@@ -217,9 +234,13 @@ def build3d(s, minimise=True, n_confs=20, seed=0xF00D):
     best, how = ids[0], 'ETKDG (not minimised)'
     if minimise:
         drawn = {i: _isomer(mol, i) for i in ids}
-        if AllChem.MMFFHasAllMoleculeParams(mol):
-            res = AllChem.MMFFOptimizeMoleculeConfs(mol, maxIters=5000)
-            how = 'ETKDG + MMFF94'
+        props = _mmff(mol)
+        if props:
+            how = 'ETKDG + MMFF94' + (' without electrostatics' if _separate_charges(mol) else '')
+            res = []
+            for i in ids:
+                ff = AllChem.MMFFGetMoleculeForceField(mol, props, confId=i)
+                res.append((ff.Minimize(maxIts=5000), ff.CalcEnergy()))
         else:
             res = AllChem.UFFOptimizeMoleculeConfs(mol, maxIters=5000)
             how = 'ETKDG + UFF'

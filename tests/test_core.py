@@ -2,6 +2,8 @@
 import math
 import os
 
+import numpy as np
+
 from orcaapp import parse, protocols, runner, settings, structure
 
 CALC = os.path.expanduser('~/calculations/Betalains/BeetBlue/zwitterion')
@@ -315,3 +317,15 @@ def test_build_keeps_the_drawn_isomer_of_a_zwitterion(tmp_path):
     f = tmp_path / 'a.xyz'
     f.write_text(structure.build3d(structure.from_smiles(smi)[0]).xyz_text())
     assert structure.shape_notes(smi, str(f)) == []
+
+
+def test_zwitterion_is_not_folded_by_the_force_field():
+    smi = 'O=C([O-])C1=C/C(=C/C=[NH+]/c2ccc([NH3+])cc2)C[C@@H](C(=O)[O-])N1'
+    s = structure.build3d(structure.from_smiles(smi, 'pNH3')[0])
+    assert s.charge == 0 and 'without electrostatics' in s.method
+    m, X = s.mol, np.array([r[1:4] for r in s.xyz], float)
+    n = [a.GetIdx() for a in m.GetAtoms() if a.GetSymbol() == 'N' and a.GetTotalNumHs(includeNeighbors=True) == 3]
+    o = [a.GetIdx() for a in m.GetAtoms() if a.GetSymbol() == 'O']
+    assert len(n) == 1 and min(np.linalg.norm(X[n[0]] - X[j]) for j in o) > 4
+    nitro = structure.build3d(structure.from_smiles('O=[N+]([O-])c1ccccc1', 'nitro')[0])
+    assert 'without electrostatics' not in nitro.method
