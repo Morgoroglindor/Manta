@@ -249,3 +249,16 @@ def test_open_stereo_is_reported():
     assert structure.build3d(structure.from_smiles('C/C=[NH+]/C')[0]).guessed == ''
     assert ' S' in (t := structure.build3d(structure.from_smiles('CC(N)C(=O)O')[0]).guessed) or ' R' in t
     assert structure.build3d(structure.from_smiles('CCO')[0]).guessed == ''
+
+
+def test_conjugated_chain_is_built_extended():
+    from rdkit.Chem import rdMolTransforms as T
+    s = structure.build3d(structure.from_smiles('c1ccccc1/[NH+]=C/C=C1/C=C(C(=O)[O-])N[C@H](C(=O)[O-])C1')[0])
+    c = s.mol.GetConformer(s.mol.GetConformers()[0].GetId())
+    h = s.mol.GetSubstructMatch(structure.CHAIN)
+    x = {i: s.xyz[i][1:] for i in h}
+    from rdkit.Geometry import Point3D
+    for i, p in x.items():
+        c.SetAtomPosition(i, Point3D(*p))
+    assert abs(T.GetDihedralDeg(c, *h)) > 175 and 'extended' in s.method
+    assert 'extended' not in structure.build3d(structure.from_smiles('CC(=O)NC')[0]).method

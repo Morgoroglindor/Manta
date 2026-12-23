@@ -78,6 +78,10 @@ Windows taskbar instead of the Linux penguin.
 When a drawing or SMILES leaves a double bond or a stereocentre open, the 3D builder picks one. Manta says which one it
 built, next to the Run button, because the wrong E/Z isomer of a dye changes its spectrum.
 
+Open conjugated chains (cyanines, betalains, polyenes) are built flat and extended (s-trans). MMFF94 twists charged chains,
+and from there the DFT optimisation of two betalains ended in the folded form. Use the conformer search, or your own .xyz,
+when the folded form is the one you want.
+
 ## Memory (from the manual, section 2.5)
 
 ORCA can use more than `%MaxCore`, so cores x maxcore is kept under 78 % of the RAM; the default maxcore is at most

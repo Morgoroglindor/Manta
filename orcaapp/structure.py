@@ -7,7 +7,7 @@ import sys
 from dataclasses import dataclass, field
 
 from rdkit import Chem, RDLogger
-from rdkit.Chem import AllChem, Descriptors, rdMolDescriptors
+from rdkit.Chem import AllChem, Descriptors, rdMolDescriptors, rdMolTransforms
 
 RDLogger.DisableLog('rdApp.*')
 
@@ -177,6 +177,28 @@ def coords(mol, conf_id=-1):
     return [(a.GetSymbol(), *conf.GetAtomPosition(a.GetIdx())) for a in mol.GetAtoms()]
 
 
+# X=C-C=Y with an open-chain middle bond: a polymethine or polyene. Not amides, esters or biaryls.
+CHAIN = Chem.MolFromSmarts('[#6,#7]=[#6;!R]-;!@[#6;!R]=[#6,#7]')
+
+
+def extend_chains(mol, conf_id):
+    """Sets open conjugated chains flat and extended (s-trans) and relaxes the rest around them. MMFF94 sees a charged
+    chain N+=C-C=C as separate bonds and twists it, and the DFT optimisation can then fall into the folded (s-cis) form,
+    which absorbs tens of nm further to the red. Returns how many bonds were set."""
+    hits = {tuple(sorted(h[1:3])): h for h in mol.GetSubstructMatches(CHAIN)}
+    conf = mol.GetConformer(conf_id)
+    props = AllChem.MMFFGetMoleculeProperties(mol) if AllChem.MMFFHasAllMoleculeParams(mol) else None
+    if not hits or props is None:
+        return 0
+    for h in hits.values():
+        rdMolTransforms.SetDihedralDeg(conf, *h, 180.0)
+    ff = AllChem.MMFFGetMoleculeForceField(mol, props, confId=conf_id)
+    for h in hits.values():
+        ff.MMFFAddTorsionConstraint(*h, False, 178.0, 182.0, 500.0)
+    ff.Minimize(maxIts=5000)
+    return len(hits)
+
+
 def build3d(s, minimise=True, n_confs=20, seed=0xF00D):
     """Gives s a 3D geometry: ETKDG conformers, each minimised with MMFF94 (UFF when MMFF has no parameters) when asked,
     the lowest kept. Returns s."""
@@ -203,6 +225,8 @@ def build3d(s, minimise=True, n_confs=20, seed=0xF00D):
         energies = [(e if conv == 0 else e + 1e-3, cid) for (conv, e), cid in zip(res, ids)]
         best = min(energies)[1]
         how += f', lowest of {len(ids)} conformers'
+        if extend_chains(mol, best):
+            how += '; conjugated chain set flat and extended (s-trans)'
     s.mol = mol
     s.xyz = coords(mol, best)
     s.method = how
