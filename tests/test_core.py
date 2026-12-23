@@ -240,3 +240,12 @@ def test_edited_input_survives_other_options(monkeypatch):
     assert '# mine' not in w.editors[-1].toPlainText() and 'were replaced' in w.stale_label.text()
     w.close()
     del app
+
+
+def test_open_stereo_is_reported():
+    s = structure.build3d(structure.from_smiles('CC=[NH+]C')[0])
+    assert 'C2=N3 built as' in s.guessed and '?' not in s.guessed
+    assert structure.build3d(s).guessed                                 # still open after building again
+    assert structure.build3d(structure.from_smiles('C/C=[NH+]/C')[0]).guessed == ''
+    assert ' S' in (t := structure.build3d(structure.from_smiles('CC(N)C(=O)O')[0]).guessed) or ' R' in t
+    assert structure.build3d(structure.from_smiles('CCO')[0]).guessed == ''

@@ -73,6 +73,11 @@ The app starts straight in the main window; on the first run it saves what it de
 problems show in the status bar). `./manta` runs under X11 (`QT_QPA_PLATFORM=xcb`) so WSLg shows the Manta icon on the
 Windows taskbar instead of the Linux penguin.
 
+## Open stereochemistry
+
+When a drawing or SMILES leaves a double bond or a stereocentre open, the 3D builder picks one. Manta says which one it
+built, next to the Run button, because the wrong E/Z isomer of a dye changes its spectrum.
+
 ## Memory (from the manual, section 2.5)
 
 ORCA can use more than `%MaxCore`, so cores x maxcore is kept under 78 % of the RAM; the default maxcore is at most

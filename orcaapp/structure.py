@@ -21,6 +21,8 @@ class Structure:
     mult: int = 1
     method: str = ''                                        # how the geometry was made
     notes: list = field(default_factory=list)
+    drawn: object = None                                    # mol as drawn, before build3d gave it hydrogens and stereo
+    guessed: str = ''                                       # stereochemistry the drawing left open, and what was built
 
     def formula(self):
         if self.mol is not None:
@@ -178,7 +180,9 @@ def coords(mol, conf_id=-1):
 def build3d(s, minimise=True, n_confs=20, seed=0xF00D):
     """Gives s a 3D geometry: ETKDG conformers, each minimised with MMFF94 (UFF when MMFF has no parameters) when asked,
     the lowest kept. Returns s."""
-    mol = Chem.AddHs(Chem.Mol(s.mol), addCoords=True)
+    if s.drawn is None:
+        s.drawn = Chem.Mol(s.mol)
+    mol = Chem.AddHs(Chem.Mol(s.drawn), addCoords=True)
     p = AllChem.ETKDGv3()
     p.randomSeed = seed
     ids = list(AllChem.EmbedMultipleConfs(mol, numConfs=n_confs, params=p))
@@ -202,7 +206,37 @@ def build3d(s, minimise=True, n_confs=20, seed=0xF00D):
     s.mol = mol
     s.xyz = coords(mol, best)
     s.method = how
+    s.guessed = guessed_stereo(s.drawn, mol, best)
     return s
+
+
+def guessed_stereo(drawn, mol, conf_id):
+    """A sentence on the double bonds and stereocentres the drawing leaves open, with what this 3D geometry has, or ''."""
+    d = Chem.Mol(drawn)
+    todo = [x for x in Chem.FindPotentialStereo(d) if x.specified != Chem.StereoSpecified.Specified]
+    if not todo:
+        return ''
+    m = Chem.Mol(mol, confId=conf_id)
+    Chem.AssignStereochemistryFrom3D(m)
+    from rdkit.Chem import rdCIPLabeler
+    rdCIPLabeler.AssignCIPLabels(m)
+    out = []
+    for x in todo:
+        if x.type == Chem.StereoType.Bond_Double:
+            i, j = d.GetBondWithIdx(x.centeredOn).GetBeginAtomIdx(), d.GetBondWithIdx(x.centeredOn).GetEndAtomIdx()
+            it, label = m.GetBondBetweenAtoms(i, j), f'{d.GetAtomWithIdx(i).GetSymbol()}{i + 1}={d.GetAtomWithIdx(j).GetSymbol()}{j + 1}'
+        elif x.type == Chem.StereoType.Atom_Tetrahedral:
+            it, label = m.GetAtomWithIdx(x.centeredOn), f'{d.GetAtomWithIdx(x.centeredOn).GetSymbol()}{x.centeredOn + 1}'
+        else:
+            continue
+        got = it.GetProp('_CIPCode') if it.HasProp('_CIPCode') else '?'
+        if got == '?' and x.type == Chem.StereoType.Bond_Double:
+            got = {'STEREOE': 'E', 'STEREOZ': 'Z', 'STEREOTRANS': 'E', 'STEREOCIS': 'Z'}.get(str(it.GetStereo()), '?')
+        out.append(f'{label} built as {got}')
+    if not out:
+        return ''
+    return ('The drawing leaves stereochemistry open: ' + ', '.join(out) + '. The wrong E/Z isomer changes the spectrum: '
+            'draw the one you mean (in SMILES with / and \\, or @).')
 
 
 def heavy_atoms(s):

@@ -574,6 +574,8 @@ class MainWindow(QtWidgets.QMainWindow):
             spin = self.mol.check_spin()
             if spin:
                 notes.insert(0, spin)
+            if self.mol.guessed:
+                notes.insert(0, self.mol.guessed)
             self.shell.setText(spin or self.mol.shell())
         self.check_blockers(c)
         self.notes.setText('\n'.join('• ' + n for n in notes))
