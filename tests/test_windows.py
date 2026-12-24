@@ -160,3 +160,45 @@ def test_mantas_menus_open_the_windows_the_pack_shares(app, tmp_path, monkeypatc
     d.open_chosen(); assert 'does not open projects' in d.say.text()
     for cls in (shared_tools.SamplesDialog, shared_tools.StyleDialog):
         w = cls(None); assert w.windowTitle()
+
+
+def test_manta_opens_the_start_here_window_like_the_other_programs(app, tmp_path, monkeypatch):
+    """On by default, held back when a file was given, and silent if the shared module is missing."""
+    import home_window
+    store = {}
+
+    class Fake:
+        def value(self, key, default=None):
+            return store.get(key, default)
+
+        def setValue(self, key, v):
+            store[key] = v
+    monkeypatch.setattr(home_window, 'settings', Fake)
+    assert home_window.wanted() is True
+    store['home_on_start'] = 'false'
+    assert home_window.wanted() is False
+
+    from orcaapp import __main__ as entry
+    # the style sheet is applied once per process (applying it again over live windows crashes Qt), and it is not what
+    # this test is about
+    monkeypatch.setattr(entry.theme, 'apply', lambda *a, **k: None)
+    opened = []
+    monkeypatch.setattr(gui.MainWindow, 'open_home', lambda self: opened.append(True))
+    monkeypatch.setattr(gui.MainWindow, 'find_machines', lambda self: None)
+    monkeypatch.setattr(QtWidgets.QApplication, 'exec', lambda self: 0)
+    monkeypatch.setattr(QtWidgets.QMessageBox, 'warning', lambda *a, **k: None)   # a missing file must not stop here
+    # the window is asked for on the next turn of the loop; here it is called straight away, so that a figure another
+    # test left behind cannot raise in processEvents and hide the answer
+    monkeypatch.setattr(QtCore.QTimer, 'singleShot', staticmethod(lambda ms, fn: fn()))
+
+    def run(argv):
+        opened.clear()
+        monkeypatch.setattr(sys, 'argv', argv)
+        entry.main(show=lambda w: None)
+        return bool(opened)
+
+    store['home_on_start'] = 'true'
+    assert run(['manta']) is True                                   # started on its own: the window comes up
+    assert run(['manta', str(tmp_path / 'given.xyz')]) is False      # a file was given: straight to the molecule
+    store['home_on_start'] = 'false'
+    assert run(['manta']) is False                                  # turned off: it stays away

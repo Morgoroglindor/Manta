@@ -2,7 +2,7 @@
 is given (Kekulex > Calculate in Manta does)."""
 import sys
 
-from PyQt6 import QtWidgets
+from PyQt6 import QtCore, QtWidgets
 
 from . import settings as settings_mod, structure, theme
 from .gui import MainWindow
@@ -33,6 +33,13 @@ def main(show=None):
             w.set_molecules(structure.load(sys.argv[1], s.kekulex_dir))
         except Exception as e:
             QtWidgets.QMessageBox.warning(w, 'Could not read the file', str(e))
+    else:                               # nothing to open: the pack's start-here window, unless it was turned off
+        try:
+            import home_window
+            if home_window.wanted():
+                QtCore.QTimer.singleShot(0, w.open_home)
+        except Exception:
+            pass
     return app.exec()
 
 

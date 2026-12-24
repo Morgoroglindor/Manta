@@ -172,8 +172,11 @@ def dress(window):
 
 
 def wanted():
-    """True when the user ticked 'Show this window when the program starts'."""
-    return str(settings().value('home_on_start', 'false')).lower() == 'true'
+    """True unless the user cleared 'Show this window when the program starts'.
+
+    The window opens with the program by default: it is where a project is picked up and where the other programs are
+    reached from, so it is the first thing most people want. The tick in the window itself turns it off."""
+    return str(settings().value('home_on_start', 'true')).lower() == 'true'
 
 
 def show(host, win, open_project=None):
