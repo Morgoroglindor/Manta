@@ -10,7 +10,7 @@ NM_EV = 1239.84198
 
 def read(path):
     try:
-        with open(path, errors='replace') as f:
+        with open(path, encoding='utf-8', errors='replace') as f:
             return f.read()
     except OSError:
         return ''
@@ -156,7 +156,7 @@ def step_result(job_dir, step):
     r = {'step': step, 'ran': bool(text), 'ok': terminated(text), 'error': '' if terminated(text) else error_line(text),
          'energy': final_energy(text), 'imaginary': imaginary(text), 'states': excitations(text),
          'active': steom_active(text), 's2': s2(text), 'ensemble': ensemble(text)}
-    if 'opt' in step:
+    if 'opt' in step or step.endswith('_ts'):
         r['converged'] = opt_converged(text)
     spec = os.path.join(job_dir, step + '.spectrum')
     if os.path.exists(spec):

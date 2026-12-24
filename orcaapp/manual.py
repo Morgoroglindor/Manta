@@ -25,11 +25,11 @@ class Manual:
         if os.path.isdir(folder):
             for fn in sorted(os.listdir(folder)):
                 if fn.endswith('.md'):
-                    text = open(os.path.join(folder, fn), errors='replace').read()
+                    text = open(os.path.join(folder, fn), encoding='utf-8', errors='replace').read()
                     first = text.splitlines()[0] if text else fn
                     self.sections[fn] = (re.sub(r'[#*]', '', first).strip(), text)
         try:
-            self.keywords = json.load(open(os.path.join(HERE, 'data', 'keywords.json')))
+            self.keywords = json.load(open(os.path.join(HERE, 'data', 'keywords.json'), encoding='utf-8'))
         except (OSError, ValueError):
             self.keywords = {'simple': [], 'blocks': {}, 'where': {}}
 

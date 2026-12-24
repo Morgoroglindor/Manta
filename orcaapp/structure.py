@@ -4,13 +4,17 @@ MMFF94/UFF minimisation, lowest conformer kept). No Qt here."""
 import json
 import os
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 from rdkit import Chem, RDLogger
 from rdkit.Chem import AllChem, Descriptors, rdMolDescriptors, rdMolTransforms
 
 RDLogger.DisableLog('rdApp.*')
+
+
+ACIDS = (('sulfonic acid', '[OX2H]S(=O)=O'), ('carboxylic acid', '[OX2H]C=O'), ('phosphoric acid', '[OX2H]P=O'), ('ammonium or iminium', '[#7;+;!H0]'), ('thiol', '[SX2H]'),
+         ('phenol', '[OX2H]c'), ('enol', '[OX2H]C=C'), ('imide or amide NH', '[#7;!H0]C=O'), ('aromatic NH', '[nH]'), ('alcohol', '[OX2H]'), ('amine', '[#7;!H0]'))
 
 
 @dataclass
@@ -35,7 +39,36 @@ class Structure:
         return ''.join(k + (str(counts[k]) if counts[k] > 1 else '') for k in keys if k in counts)
 
     def smiles(self):
-        return Chem.MolToSmiles(Chem.RemoveHs(self.mol)) if self.mol is not None else ''
+        """The SMILES of this structure, or '' when RDKit cannot make one.
+
+        A geometry read from an .xyz has bonds worked out from the distances alone: every bond single and every atom
+        uncharged. An ammonium nitrogen then has four bonds and no charge, which RDKit refuses to sanitise, so this
+        used to raise in the middle of writing a job folder. It never raises now: when the molecule cannot be
+        sanitised, there is no SMILES to give and the caller gets an empty one."""
+        if self.mol is None:
+            return ''
+        try:
+            return Chem.MolToSmiles(Chem.RemoveHs(self.mol))
+        except Exception:                                    # AtomValenceException and the rest of RDKit's refusals
+            return ''
+
+    def best_smiles(self):
+        """The SMILES to write down for this structure, with bond orders where they can be worked out.
+
+        A geometry read from an .xyz carries connectivity only, so its SMILES shows single bonds and radicals
+        ("[O][C]([O])..."), which is misleading as a label. Once the charge is known, RDKit can work out the bond
+        orders from the geometry: that is tried here, and the connectivity SMILES is the fallback."""
+        if self.mol is None:
+            return ''
+        if 'xyz' in (self.method or '') and self.mol.GetNumAtoms() <= 200:
+            try:
+                from rdkit.Chem import rdDetermineBonds
+                m = Chem.Mol(self.mol)
+                rdDetermineBonds.DetermineBonds(m, charge=int(self.charge))
+                return Chem.MolToSmiles(Chem.RemoveHs(m))
+            except Exception:
+                pass                                         # no set of bond orders fits: the plain one will do
+        return self.smiles()
 
     def xyz_text(self, comment=''):
         lines = [str(len(self.xyz)), comment or self.name]
@@ -46,6 +79,28 @@ class Structure:
         z = sum(Chem.GetPeriodicTable().GetAtomicNumber(el) for el, *_ in self.xyz) if self.xyz else \
             sum(a.GetAtomicNum() for a in Chem.AddHs(self.mol).GetAtoms())
         return z - self.charge
+
+    def homo(self):
+        """The number of the highest filled (alpha) orbital, counted from 0; def2 core potentials take electrons out from Rb on."""
+        core = sum(28 if 37 <= z <= 57 else 60 if 72 <= z <= 86 else 28 if 58 <= z <= 71 else 0
+                   for z in (Chem.GetPeriodicTable().GetAtomicNumber(el) for el, *_ in self.xyz))
+        return (self.electrons() - core + self.mult - 1) // 2 - 1
+
+    def acid_hydrogens(self):
+        """[(atom number of the H, what it sits on)], the most acidic kind first; needs the 3D geometry."""
+        if self.mol is None or not self.xyz or self.mol.GetNumAtoms() != len(self.xyz):
+            return []
+        out, seen = [], set()
+        for name, smarts in ACIDS:
+            for m in self.mol.GetSubstructMatches(Chem.MolFromSmarts(smarts)):
+                a = self.mol.GetAtomWithIdx(m[0]); hs = [n.GetIdx() for n in a.GetNeighbors() if n.GetAtomicNum() == 1]
+                if hs and a.GetIdx() not in seen:
+                    seen.add(a.GetIdx()); out.append((hs[0], f'{name} ({a.GetSymbol()}{a.GetIdx()})'))
+        return out
+
+    def without(self, i):
+        """.xyz text of the molecule without atom i"""
+        return replace(self, xyz=self.xyz[:i] + self.xyz[i + 1:]).xyz_text(f'{self.name} without H{i}')
 
     def radical_sites(self):
         if self.mol is None:
@@ -107,13 +162,15 @@ def split(mol, name):
 
 def read_kekulex(path, kekulex_dir):
     """A Kekulex .sed drawing to an RDKit molecule, using Kekulex's own model and chem modules (no Qt needed)."""
-    if not kekulex_dir or not os.path.isfile(os.path.join(kekulex_dir, 'chem.py')):
+    if getattr(sys, 'frozen', False):                       # the installed program carries both modules
+        kekulex_dir = sys._MEIPASS
+    elif not kekulex_dir or not os.path.isfile(os.path.join(kekulex_dir, 'chem.py')):
         raise ValueError('Reading .sed drawings needs the Kekulex folder (set it in Settings).')
     if kekulex_dir not in sys.path:
         sys.path.insert(0, kekulex_dir)
     import chem as kchem                                    # Kekulex modules
     import model as kmodel
-    with open(path) as f:
+    with open(path, encoding='utf-8', errors='replace') as f:
         doc = kmodel.Doc.from_dict(json.load(f))
     ex = doc.expanded()
     ex = ex[0] if isinstance(ex, tuple) else ex
@@ -123,8 +180,35 @@ def read_kekulex(path, kekulex_dir):
     return mol
 
 
+def charge_the_obvious(mol):
+    """Connectivity alone leaves every atom uncharged, which RDKit refuses for an ammonium or a borate.
+
+    Where an atom has one bond too many for its element and the charge is not in doubt (N, O, S, P with one bond
+    extra are positive; B with four is negative), the charge is written in, so the molecule sanitises and has a
+    SMILES. Anything less obvious is left alone, and smiles() then returns ''."""
+    if mol is None:
+        return None
+    try:
+        Chem.SanitizeMol(mol)
+        return mol
+    except Exception:
+        pass
+    plus = {7: 3, 8: 2, 16: 2, 15: 3}                        # element -> how many bonds it has when uncharged
+    for a in mol.GetAtoms():
+        n = int(sum(b.GetBondTypeAsDouble() for b in a.GetBonds()))
+        if a.GetAtomicNum() in plus and n == plus[a.GetAtomicNum()] + 1 and a.GetFormalCharge() == 0:
+            a.SetFormalCharge(1); a.SetNumExplicitHs(0); a.SetNoImplicit(True)
+        elif a.GetAtomicNum() == 5 and n == 4 and a.GetFormalCharge() == 0:
+            a.SetFormalCharge(-1); a.SetNoImplicit(True)
+    try:
+        Chem.SanitizeMol(mol)
+    except Exception:
+        return mol                                           # still not a molecule RDKit will take: no SMILES, no crash
+    return mol
+
+
 def read_xyz(path):
-    with open(path) as f:
+    with open(path, encoding='utf-8', errors='replace') as f:
         lines = f.read().splitlines()
     n = int(lines[0].split()[0])
     atoms = []
@@ -144,7 +228,7 @@ def load(path, kekulex_dir=''):
             mol = Chem.MolFromXYZFile(path)
             from rdkit.Chem import rdDetermineBonds
             rdDetermineBonds.DetermineConnectivity(mol)
-            s.mol = mol
+            s.mol = charge_the_obvious(mol)
         except Exception:
             s.mol = None
         return [s]
@@ -155,7 +239,7 @@ def load(path, kekulex_dir=''):
         if mol is None:
             raise ValueError('The file holds no readable structure.')
     elif ext in ('.smi', '.smiles', '.txt'):
-        with open(path) as f:
+        with open(path, encoding='utf-8', errors='replace') as f:
             return from_smiles(f.read().split()[0], name)
     else:
         raise ValueError(f'Unknown file type {ext}.')

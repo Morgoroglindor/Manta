@@ -6,7 +6,27 @@ A desktop app (PyQt6) that takes a structure from a Kekulex drawing (`.sed`), a 
 geometry (RDKit ETKDG conformers, optional MMFF94/UFF minimisation), writes a chain of ORCA 7 inputs from a preset and
 runs them in the background.
 
-## Start
+## Windows
+
+`Manta_Setup.exe` installs it like any other program (`BUILD_INSTALLER.bat` makes that file; from the sources: `.venv\Scripts\python manta_app.py`).
+The first time it looks for ORCA inside WSL and on the computer, and copies the jobs WSL already has into the job list.
+
+- **Machines** (File > Machines, or beside *Run on*): where calculations run. *WSL*, *a server over SSH* or *ORCA for Windows*. "Check the
+  connection" finds ORCA, OpenMPI, the memory and the queue system. A cluster that needs `module load orca` takes it in *Commands before ORCA*.
+- **SSH**: your SSH agent, the keys in `.ssh`, a key file or a password. A password is asked for when it is needed, kept in memory until Manta
+  closes and never saved. A new server's fingerprint is shown first; a server whose key changed is refused.
+- **Jobs** go on without Manta; on a server also with this computer off. Manta copies the results back while it is open (files above 60 MB, such as
+  orbitals, stay on the machine). With Slurm or PBS the job goes through `sbatch` or `qsub` with the cores, memory and time limit asked for.
+  Jobs in WSL end when Windows shuts down: *Start / continue* goes on from the last finished step.
+- **Get jobs from** copies the jobs a machine has and the list does not. Nothing is changed there.
+- **Files**: this computer beside the machine. Drag, or use the arrows; F2 renames, Delete deletes (asks first; for good on the machine), a
+  double-click edits a text file. The folder of a running job can be neither renamed nor deleted.
+- **Terminal**: tabs with PowerShell, WSL or a server. Ctrl+C copies when something is selected, Ctrl+V pastes.
+
+`orcaapp/machines.py` holds the connections, `remote.py` the jobs on them, `machines_gui.py`, `files_gui.py` and `terminal.py` the windows. The tests
+use a stand-in for ORCA and an SSH server on 127.0.0.1; no real machine is reached.
+
+## Start on Linux or inside WSL
 
 ```bash
 ~/orca-app/manta
@@ -117,6 +137,19 @@ drawn double bond held E or Z by a constraint) and the lowest one goes to the DF
 | Single point energy | one DFT energy |
 | Vibronic absorption band (ESD) | opt → freq → TDDFT → ORCA_ESD (VG); the shift to add to the TDDFT value |
 | DLPNO-STEOM-CCSD excitations | opt → STEOM-DLPNO-CCSD |
+
+## More than spectra
+
+- **While a job runs**: the *Progress* tab shows the energy and the largest gradient of every optimisation step. A notification says when a job ends or fails.
+- **IR and Raman** (preset): the spectrum, and every vibration moving in 3D. Negative numbers are imaginary modes.
+- **Orbitals and electron density** (preset): HOMO-1 to LUMO+1, density and spin density in 3D. *Size of the lobes* sets how much of the orbital is inside.
+- **NMR shifts** (preset): *Compare in Spinora* opens the shieldings beside the measured spectrum.
+- **Transition states** (presets): scan a distance, angle or dihedral with xTB and press *Use this geometry* at the highest point; or go from one structure to the product with
+  NEB-TS. DFT then optimises the transition state, checks that it has exactly one imaginary mode and follows it down both sides (IRC). The product needs the same atoms in the same order.
+- **Redox potential and pKa** (presets, and Tools > *Redox potentials and pKa*): against SHE, SCE, Ag/AgCl or ferrocene; a pKa is much better with a similar acid of known pKa as reference.
+- **Tools > Many calculations**: one calculation for many molecules, several methods, or all conformers of a GOAT search.
+- **Tools > Reaction energy**: ΔE, ΔH, ΔG and K from finished jobs; it says when the reaction is not balanced or the methods differ.
+- **Tools > Average over conformers**: UV-Vis and ECD weighted by Boltzmann.
 
 ## ORCA 7 details built in
 

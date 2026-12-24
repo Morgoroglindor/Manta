@@ -24,7 +24,7 @@ class Settings:
     mpi_version: str = ''
     extra_libs: list = field(default_factory=list)          # extra LD_LIBRARY_PATH folders (e.g. NVIDIA cuEST)
     kekulex_dir: str = ''                                   # Kekulex source folder, to read .sed drawings
-    jobs_dir: str = os.path.expanduser('~/orca-jobs')
+    jobs_dir: str = os.path.normpath(os.path.expanduser('~/orca-jobs'))
     nprocs: int = 1
     maxcore: int = 1000                                     # MB per process
     ram_mb: int = 0
@@ -36,6 +36,8 @@ class Settings:
     def problems(self):
         """Things that stop a run, as readable sentences (empty when all is well)."""
         out = []
+        if self.system == 'Windows':                        # there the machines say what they lack
+            return out
         if not self.orca_dir or not os.path.isfile(self.orca()):
             out.append('ORCA was not found: set the folder that holds the orca program.')
         if self.nprocs > 1 and not self.mpi_dir and self.system != 'Windows':
@@ -43,8 +45,6 @@ class Settings:
         if self.ram_mb and self.nprocs * self.maxcore > RAM_SHARE * self.ram_mb:
             out.append(f'{self.nprocs} cores x {self.maxcore} MB is more than {RAM_SHARE:.0%} of the {self.ram_mb} MB '
                        'of RAM; ORCA uses more than %maxcore, so jobs could be killed.')
-        if self.system == 'Windows':
-            out.append('This app runs ORCA from Linux or macOS; a Windows ORCA can only get its inputs written.')
         return out
 
     def warnings(self):
@@ -60,7 +60,7 @@ class Settings:
 
     def save(self, path=CONFIG):
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, 'w') as f:
+        with open(path, 'w', encoding='utf-8') as f:
             json.dump(asdict(self), f, indent=2)
 
     @classmethod
@@ -69,7 +69,7 @@ class Settings:
             path = OLD_CONFIG
         if not os.path.exists(path):
             return None
-        with open(path) as f:
+        with open(path, encoding='utf-8') as f:
             d = json.load(f)
         return cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
 
@@ -128,8 +128,8 @@ def find_orca():
     roots = [os.path.expanduser('~'), '/opt', '/usr/local', '/Applications', os.path.expanduser('~/Applications')]
     for r in roots:
         for d in glob.glob(os.path.join(r, 'orca*')) + glob.glob(os.path.join(r, '*', 'orca*')):
-            if os.path.isdir(d) and os.path.isfile(os.path.join(d, 'orca')) and (
-                    os.path.isfile(os.path.join(d, 'orca_scf')) or os.path.isfile(os.path.join(d, 'orca_scf_mpi'))):
+            if os.path.isdir(d) and os.path.isfile(os.path.join(d, 'orca')) and \
+                    glob.glob(os.path.join(d, 'orca_scf*')):       # ORCA 7 has orca_scfgrad, no orca_scf
                 hits.append(os.path.realpath(d))
     seen = []
     for h in hits:
@@ -175,7 +175,8 @@ def find_extra_libs():
 
 
 def find_kekulex():
-    for d in glob.glob('/mnt/c/Users/*/Desktop/Kekulex_project') + glob.glob(os.path.expanduser('~/Kekulex*')):
+    for d in (glob.glob('/mnt/c/Users/*/Desktop/Programs/Kekulex') + glob.glob(os.path.expanduser('~/Desktop/Programs/Kekulex')) + glob.glob('/mnt/c/Users/*/Desktop/Kekulex_project')
+              + glob.glob(os.path.expanduser('~/Kekulex*'))):
         if os.path.isfile(os.path.join(d, 'chem.py')) and os.path.isfile(os.path.join(d, 'model.py')):
             return d
     return ''

@@ -5,13 +5,15 @@ optimisation from its last geometry (ORCA 7's orca_guess_mpi crashes at random m
 when the DFT optimisation runs out of cycles. No Qt here."""
 import json
 import os
+import posixpath
 import re
 import shutil
 import signal
 import subprocess
+import sys
 import time
 
-from . import parse
+from . import safe, parse
 from . import settings as settings_mod
 from . import structure as structure_mod
 
@@ -77,58 +79,80 @@ def unique_dir(jobs_dir, name):
     return d
 
 
-def script(settings, steps):
-    """run.sh for the steps (bash; works on Linux and macOS)."""
+def script(settings, steps, lock=None, setup='', head=(), folder='"$(dirname "$0")"'):
+    """run.sh for the steps (bash; works on Linux and macOS). settings: Settings, or the Machine it will run on (the paths are that
+    computer's). lock: the file jobs wait on, '' for none; head: a cluster's lines, straight after the first; setup: lines before ORCA."""
+    lock = QUEUE_LOCK if lock is None else lock
     orca = settings.orca()
-    libs = [os.path.join(settings.orca_dir, 'lib')] + list(settings.extra_libs)
+    libs = [posixpath.join(settings.orca_dir, 'lib')] + list(settings.extra_libs)
     if settings.mpi_dir:
-        libs.append(os.path.join(os.path.dirname(settings.mpi_dir), 'lib'))
+        libs.append(posixpath.join(posixpath.dirname(settings.mpi_dir), 'lib'))
     libvar = 'DYLD_LIBRARY_PATH' if settings.system == 'macOS' else 'LD_LIBRARY_PATH'
     path = ':'.join(p for p in (settings.orca_dir, settings.mpi_dir) if p)
-    lines = ['#!/bin/bash', '# Written by Manta. Runs every step in order; status.log tells the app how far it got.',
-             'cd "$(dirname "$0")"',
+    lines = ['#!/bin/bash', *head, '# Written by Manta. Runs every step in order; status.log tells the app how far it got.',
+             f'cd {folder}',
+             # a cluster defines "module" at login; its profile may change the folder
+             *(['here=$PWD; [ -f /etc/profile ] && . /etc/profile >/dev/null 2>&1; cd "$here"', *setup.splitlines()] if setup else []),
              f'export PATH="{path}:$PATH"', f'export {libvar}="{":".join(libs)}:${libvar}"',
-             f'ORCA="{orca}"', 'echo $$ > run.pid', 'log() { echo "$(date +%s) $*" >> status.log; }',
-             'log QUEUED', f'mkdir -p "{os.path.dirname(QUEUE_LOCK)}"',
-             f'if command -v flock >/dev/null; then exec 9>"{QUEUE_LOCK}"; flock 9; fi',
+             f'ORCA="{orca}"' if settings.orca_dir else 'ORCA="$(command -v orca)"      # from the lines above', 'echo $$ > run.pid', 'log() { echo "$(date +%s) $*" >> status.log; }',
+             'log QUEUED',
+             *([f'mkdir -p "{posixpath.dirname(lock)}"', f'if command -v flock >/dev/null; then exec 9>"{lock}"; flock 9; fi'] if lock else []),
              *RUN_STEP]
     for st in steps:
         lines += st.before
+        lines += [' || '.join(f'cp "{a}" "{to}" 2>/dev/null' for a in names) + f' || {{ log FAILED {st.name} no {to}; exit 1; }}' for names, to in st.copies]
         lines.append(f'run_step {st.name} {1 if st.makes_geometry else 0} '
                      f'{1 if st.makes_geometry and not st.name.endswith("xtb_opt") else 0} || exit 1')
     lines.append('log DONE')
     return '\n'.join(lines) + '\n'
 
 
-def prepare(settings, structure, steps, name, calc=None):
-    """Writes the job folder; returns its path."""
+def prepare(settings, structure, steps, name, calc=None, machine=None, files=None, group=''):
+    """Writes the job folder; returns its path. machine: where it will run, when that is not this computer's own bash.
+    files: {name: text} the inputs read besides start.xyz; group: jobs made together have the same."""
+    # everything that can fail is worked out before the folder exists, so a failure leaves no half-written job behind
+    start_xyz = structure.xyz_text(f'{structure.name} charge {structure.charge} mult {structure.mult}')
+    about = {'molecule': structure.name, 'formula': structure.formula(), 'smiles': structure.best_smiles(),
+             'charge': structure.charge, 'mult': structure.mult, 'geometry': structure.method}
     d = unique_dir(settings.jobs_dir, name)
     os.makedirs(d)
-    with open(os.path.join(d, 'start.xyz'), 'w') as f:
-        f.write(structure.xyz_text(f'{structure.name} charge {structure.charge} mult {structure.mult}'))
+    with open(os.path.join(d, 'start.xyz'), 'w', encoding='utf-8', newline='\n') as f:
+        f.write(start_xyz)
     for st in steps:
-        with open(os.path.join(d, st.name + '.inp'), 'w') as f:
+        with open(os.path.join(d, st.name + '.inp'), 'w', encoding='utf-8', newline='\n') as f:
             f.write(st.text)
-    with open(os.path.join(d, 'run.sh'), 'w') as f:
-        f.write(script(settings, steps))
-    os.chmod(os.path.join(d, 'run.sh'), 0o755)
-    meta = {'name': os.path.basename(d), 'created': time.time(), 'molecule': structure.name,
-            'formula': structure.formula(), 'smiles': structure.smiles(), 'charge': structure.charge,
-            'mult': structure.mult, 'geometry': structure.method,
+    for n, text in (files or {}).items():
+        with open(os.path.join(d, n), 'w', encoding='utf-8', newline='\n') as f:
+            f.write(text)
+    if machine is not None:
+        from . import remote
+        win = machine.kind == 'windows'
+        with open(os.path.join(d, 'run.ps1' if win else 'run.sh'), 'w', encoding='utf-8-sig' if win else 'utf-8', newline='\n') as f:
+            f.write(remote.script_windows(machine, steps) if win else remote.script(machine, steps))
+    else:
+        with open(os.path.join(d, 'run.sh'), 'w', encoding='utf-8', newline='\n') as f:
+            f.write(script(settings, steps))
+        os.chmod(os.path.join(d, 'run.sh'), 0o755)
+    meta = {'name': os.path.basename(d), 'created': time.time(), **about,
             'steps': [{'name': s.name, 'title': s.title} for s in steps],
-            'calc': calc.__dict__ if calc is not None else {}, 'launcher': '', 'unit': ''}
+            'calc': calc.__dict__ if calc is not None else {}, 'launcher': '', 'unit': '',
+            'machine': machine.name if machine is not None else ''}
+    if group:
+        meta['group'] = group
     write_meta(d, meta)
     return d
 
 
 def write_meta(d, meta):
-    with open(os.path.join(d, 'job.json'), 'w') as f:
+    p = os.path.join(d, 'job.json')
+    with open(p + '.tmp', 'w', encoding='utf-8') as f:
         json.dump(meta, f, indent=2)
+    safe.replace(p + '.tmp', p)
 
 
 def read_meta(d):
     try:
-        with open(os.path.join(d, 'job.json')) as f:
+        with open(os.path.join(d, 'job.json'), encoding='utf-8') as f:
             return json.load(f)
     except (OSError, ValueError):
         return None
@@ -163,7 +187,7 @@ def job_shape(d):
     meta = read_meta(d) or {}
     for st in reversed(meta.get('steps', [])):
         geo = os.path.join(d, st['name'] + '.xyz')
-        if 'opt' in st['name'] and not st['name'].endswith('xtb_opt') and os.path.exists(geo):
+        if re.fullmatch(r'\d+_opt', st['name']) and os.path.exists(geo):
             return structure_mod.shape_notes(meta.get('smiles'), geo)
     return []
 
@@ -242,8 +266,30 @@ def _pid(d):
         return None
 
 
+def windows_alive(pid):
+    """Whether that process is a PowerShell still running (os.kill would end it on Windows)."""
+    import ctypes
+    k = ctypes.windll.kernel32; k.OpenProcess.restype = ctypes.c_void_p; h = k.OpenProcess(0x1000, False, pid)
+    if not h:
+        return False
+    try:
+        code, name, n = ctypes.c_ulong(), ctypes.create_unicode_buffer(1024), ctypes.c_ulong(1024); h = ctypes.c_void_p(h)
+        k.GetExitCodeProcess(h, ctypes.byref(code)); k.QueryFullProcessImageNameW(h, 0, name, ctypes.byref(n))
+        return code.value == 259 and name.value.lower().endswith('powershell.exe')
+    finally:
+        k.CloseHandle(h)
+
+
 def alive(d, meta=None):
     meta = meta or read_meta(d) or {}
+    try:                                                    # a job on another machine: as the last look at it found it
+        with open(os.path.join(d, 'remote.json'), encoding='utf-8') as f:
+            return bool(json.load(f).get('live'))
+    except (OSError, ValueError):
+        pass
+    if sys.platform == 'win32':
+        pid = _pid(d) if meta.get('launcher') == 'windows' else None
+        return bool(pid) and windows_alive(pid)
     if meta.get('launcher') == 'systemd' and meta.get('unit'):
         r = subprocess.run(['systemctl', '--user', 'is-active', meta['unit']], capture_output=True, text=True)
         return r.stdout.strip() in ('active', 'activating')
@@ -260,8 +306,11 @@ def alive(d, meta=None):
 def status(d):
     """(state, current step, seconds of work, or of waiting while queued) with state one of: new, queued, running, done, failed, stopped."""
     meta = read_meta(d) or {}
-    lines = [l.split() for l in open(os.path.join(d, 'status.log'))] if os.path.exists(
-        os.path.join(d, 'status.log')) else []
+    try:
+        lines = [l.split() for l in safe.read_text(os.path.join(d, 'status.log')).splitlines()]
+    except FileNotFoundError:
+        lines = []
+    lines = [l for l in lines if len(l) > 1]
     if not lines:
         return ('new' if not meta.get('launcher') else ('queued' if alive(d, meta) else 'stopped')), '', 0
     last = lines[-1]

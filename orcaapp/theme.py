@@ -45,7 +45,11 @@ QPushButton#primary {{ background: {NAVY}; color: white; border: 1px solid {NAVY
 QPushButton#primary:hover {{ background: #163A5F; }}
 QPushButton#primary:disabled {{ background: {LINE}; border-color: {LINE}; color: {FAINT}; }}
 QPushButton#danger {{ color: {RED}; }}
-QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit, QTextBrowser, QListWidget, QTableWidget {{
+QPushButton#mini {{ padding: 7px 2px; }}
+QScrollArea, QScrollArea > QWidget > QWidget#plain {{ background: transparent; border: none; }}
+QTabBar::close-button {{ image: url(ASSETS/close.svg); width: 14px; height: 14px; subcontrol-position: right; }}
+QTabBar::close-button:hover {{ background: {LINE}; border-radius: 3px; }}
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit, QTextBrowser, QListWidget, QTreeWidget, QTableWidget {{
     background: {CARD}; border: 1px solid {LINE}; border-radius: 4px; padding: 5px 7px;
     selection-background-color: {NAVY_SOFT}; selection-color: {TEXT}; }}
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QPlainTextEdit:focus {{
@@ -67,6 +71,12 @@ QTableWidget {{ gridline-color: transparent; padding: 0; }}
 QTableWidget::item {{ padding: 6px 8px; border-bottom: 1px solid {LINE_SOFT}; }}
 QTableWidget::item:selected {{ background: {NAVY_SOFT}; color: {TEXT}; }}
 QListWidget::item {{ padding: 8px 6px; border-bottom: 1px solid {LINE_SOFT}; }}
+QListWidget, QTreeWidget {{ outline: 0; }}
+QTreeWidget {{ padding: 0; }}
+QTreeWidget::item {{ padding: 4px 6px; }}
+QTreeWidget::item:selected {{ background: {NAVY_SOFT}; color: {TEXT}; }}
+QProgressBar {{ background: {LINE_SOFT}; border: none; border-radius: 4px; }}
+QProgressBar::chunk {{ background: {NAVY}; border-radius: 4px; }}
 QListWidget::item:selected {{ background: {NAVY_SOFT}; color: {TEXT}; }}
 QCheckBox {{ spacing: 7px; }}
 QCheckBox::indicator {{ width: 16px; height: 16px; }}
@@ -129,6 +139,7 @@ FAMILY = 'Inter'
 def apply(app, size=None):
     global FAMILY
     app.setStyle('Fusion')
+    app.styleHints().setColorScheme(QtCore.Qt.ColorScheme.Light)     # Manta's colours are light ones, also on a dark Windows
     FAMILY = load_fonts()
     set_size(app, size or SIZE)
     app.setWindowIcon(icon())
@@ -147,7 +158,7 @@ def set_size(app, size):
 
 def mono_font():
     f = QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.SystemFont.FixedFont)
-    for fam in ('JetBrains Mono', 'Cascadia Mono', 'DejaVu Sans Mono'):
+    for fam in ('JetBrains Mono', 'Cascadia Mono', 'Consolas', 'DejaVu Sans Mono', 'Menlo', 'Courier New'):
         if fam in QtGui.QFontDatabase.families():
             f.setFamily(fam)
             break

@@ -1,14 +1,16 @@
-"""python -m orcaapp (or ./manta): opens Manta straight in its main window."""
+"""python -m orcaapp [structure file] (or ./manta [file]): opens Manta straight in its main window, with the structure when a file
+is given (Kekulex > Calculate in Manta does)."""
 import sys
 
 from PyQt6 import QtWidgets
 
-from . import settings as settings_mod, theme
+from . import settings as settings_mod, structure, theme
 from .gui import MainWindow
 
 
-def main():
-    app = QtWidgets.QApplication(sys.argv)
+def main(show=None):
+    """show(window): how the window is shown, when a loading window is in front of it."""
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
     app.setApplicationName(theme.APP_NAME)
     app.setDesktopFileName('manta')
     s = settings_mod.Settings.load()
@@ -17,7 +19,20 @@ def main():
         s.save()
     theme.apply(app, s.font_size)
     w = MainWindow(s)
-    w.show()
+    try:                                # the other programs' home window shows which version of Manta last ran
+        import shared
+        import version
+        shared.record_version('Manta', version.__version__)
+    except Exception:
+        pass
+    show(w) if show else w.show()
+    if sys.platform == 'win32' and not w.machines:
+        w.find_machines()
+    if len(sys.argv) > 1 and not sys.argv[1].startswith('-'):
+        try:
+            w.set_molecules(structure.load(sys.argv[1], s.kekulex_dir))
+        except Exception as e:
+            QtWidgets.QMessageBox.warning(w, 'Could not read the file', str(e))
     return app.exec()
 
 

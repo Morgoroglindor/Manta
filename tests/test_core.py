@@ -233,7 +233,7 @@ def test_edited_input_survives_other_options(monkeypatch):
     monkeypatch.setenv('QT_QPA_PLATFORM', 'offscreen')
     gui = pytest.importorskip('orcaapp.gui')
     app = gui.QtWidgets.QApplication.instance() or gui.QtWidgets.QApplication([])
-    w = gui.MainWindow(settings.Settings.load())
+    w = gui.MainWindow(settings.Settings.load() or settings.Settings())
     w.timer.stop()
     last = w.editors[-1]
     last.setPlainText(last.toPlainText() + '# mine')
@@ -329,3 +329,101 @@ def test_zwitterion_is_not_folded_by_the_force_field():
     assert len(n) == 1 and min(np.linalg.norm(X[n[0]] - X[j]) for j in o) > 4
     nitro = structure.build3d(structure.from_smiles('O=[N+]([O-])c1ccccc1', 'nitro')[0])
     assert 'without electrostatics' not in nitro.method
+
+
+# ------------------------------------------------------------------- Manta in the pack: the shared version store
+def test_manta_records_its_version_for_the_other_programs(tmp_path, monkeypatch):
+    """Feature 18/19: the home window of the other four programs shows which version of Manta last ran."""
+    monkeypatch.setenv('KHEMEIA_SHARED', str(tmp_path / 'shared.json'))
+    import shared
+    import update_all
+    import version
+    shared.record_version('Manta', version.__version__)
+    assert shared.versions()['Manta'] == version.__version__
+    rows = update_all.look(fetch=lambda p: dict(version='v9.9.9', url=f'https://github.com/Morgoroglindor/{p}/releases'))
+    manta = next(r for r in rows if r['program'] == 'Manta')
+    assert manta['state'] == 'newer' and version.__version__ in manta['says']
+    assert 'Manta' in update_all.summary(rows)
+
+
+AMMONIUM_XYZ = """8
+methylammonium: a nitrogen with four bonds
+N  0.000  0.000  0.000
+C  1.480  0.000  0.000
+H -0.350  0.930  0.180
+H -0.350 -0.640  0.700
+H -0.350 -0.290 -0.880
+H  1.840  0.520  0.890
+H  1.840  0.520 -0.890
+H  1.880 -1.010  0.000
+"""
+
+
+def test_an_xyz_with_an_ammonium_nitrogen_is_read(tmp_path):
+    """Bonds from distances leave every atom uncharged, and a nitrogen with four bonds then breaks RDKit."""
+    from orcaapp import structure
+    p = tmp_path / 'nh3.xyz'
+    p.write_text(AMMONIUM_XYZ, encoding='utf-8')
+    s = structure.load(str(p))[0]
+    assert s.smiles() == 'C[NH3+]'                           # it used to raise AtomValenceException
+    assert s.formula() == 'CH6N+'
+
+
+def test_a_structure_rdkit_will_not_take_gives_no_smiles_and_no_crash():
+    """Whatever the molecule, smiles() must answer: a job folder is written around it."""
+    from rdkit import Chem
+
+    from orcaapp import structure
+    s = structure.Structure(name='odd', xyz=[('C', 0.0, 0.0, 0.0)])
+    s.mol = Chem.MolFromSmiles('C', sanitize=False)
+    bad = Chem.RWMol(Chem.MolFromSmiles('C', sanitize=False))
+    for _ in range(5):                                       # carbon with five neighbours: no charge can mend it
+        bad.AddAtom(Chem.Atom(9)); bad.AddBond(0, bad.GetNumAtoms() - 1, Chem.BondType.SINGLE)
+    s.mol = structure.charge_the_obvious(bad.GetMol())
+    assert s.smiles() == ''
+
+
+def test_a_job_folder_is_not_left_half_written_when_the_structure_cannot_be_described(tmp_path, monkeypatch):
+    """prepare() works out the description before it makes the folder."""
+    from orcaapp import protocols, runner, settings, structure
+    p = tmp_path / 'nh3.xyz'
+    p.write_text(AMMONIUM_XYZ, encoding='utf-8')
+    s = structure.load(str(p))[0]
+    s.charge, s.mult = 1, 1
+
+    os.makedirs(str(tmp_path / 'jobs'), exist_ok=True)
+    step = protocols.Step('1_opt', 'Optimisation', '! PBE0 def2-SVP\n* xyzfile 1 1 start.xyz\n', True)
+    st = settings.Settings(system='Linux', orca_dir='/opt/orca', mpi_dir='/usr/bin')
+    st.jobs_dir = str(tmp_path / 'jobs')
+    d = runner.prepare(st, s, [step], 'ammonium')
+    import json as _json
+    meta = _json.loads(open(os.path.join(d, 'job.json'), encoding='utf-8').read())
+    assert meta['smiles'] == 'C[NH3+]' and meta['charge'] == 1
+    assert os.path.isfile(os.path.join(d, 'start.xyz'))
+
+
+BENZENE_XYZ = """12
+benzene
+C  1.396  0.000  0.000
+C  0.698  1.209  0.000
+C -0.698  1.209  0.000
+C -1.396  0.000  0.000
+C -0.698 -1.209  0.000
+C  0.698 -1.209  0.000
+H  2.479  0.000  0.000
+H  1.240  2.147  0.000
+H -1.240  2.147  0.000
+H -2.479  0.000  0.000
+H -1.240 -2.147  0.000
+H  1.240 -2.147  0.000
+"""
+
+
+def test_the_smiles_written_down_for_an_xyz_has_its_bond_orders(tmp_path):
+    """Connectivity alone makes every bond single, so a job was labelled with radicals instead of a molecule."""
+    from orcaapp import structure
+    p = tmp_path / 'benzene.xyz'
+    p.write_text(BENZENE_XYZ, encoding='utf-8')
+    s = structure.load(str(p))[0]
+    assert s.smiles() == '[CH]1[CH][CH][CH][CH][CH]1'        # what the distances alone say
+    assert s.best_smiles() == 'c1ccccc1'                     # what goes into job.json

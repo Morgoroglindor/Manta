@@ -6,6 +6,7 @@ read the geometry the step before them made. ORCA 7 details learned the hard way
   - ESD needs the LibXC form of the functional for the excited-state gradient, consumes (renames) the ground-state
     Hessian file it is given, and HessFlag VG is the robust choice (AHAS gave unphysical frequencies with SMD).
 No Qt here."""
+import re
 from dataclasses import dataclass, field, replace
 
 from .settings import RAM_SHARE
@@ -55,6 +56,16 @@ class Calc:
     scf_conv: str = 'TightSCF'                              # one of SCF_CONV
     opt_conv: str = ''                                      # '' = normal, or LooseOpt / TightOpt / VeryTightOpt
     scf_solver: str = ''                                    # '' = ORCA's default, SmartSCF, or a legacy SlowConv
+    raman: bool = False                                     # with the frequencies
+    nmr: bool = False                                       # shieldings on the final geometry
+    nmr_functional: str = 'PBE0'
+    nmr_basis: str = 'pcSseg-2'
+    orbitals: bool = False                                  # frontier orbitals and density as grids
+    path: str = ''                                          # one of PATHS: how to find a transition state
+    scan: str = ''                                          # B 0 1 = 1.5, 3.0, 12
+    irc: bool = False
+    redox: str = ''                                         # one of REDOX: the molecule with an electron less or more too
+    acid: bool = False                                      # the molecule without its most acidic H too
     gpu: bool = False                                       # NVIDIA cuEST (only with RI-JK; wrong for range-separated)
 
 
@@ -67,6 +78,9 @@ RI_MODES = {             # shown name: (! keywords, what it is) - manual section
     'none (NoRI)': ('NoRI', 'exact integrals: slow, for checking RI errors'),
     'ORCA default': ('', 'let ORCA choose'),
 }
+PATHS = {'': 'none', 'scan': 'Scan of a distance, angle or dihedral', 'neb': 'NEB between this and the product', 'ts': 'From a guess near the transition state'}
+REDOX = {'': 'none', 'ox': 'Oxidation (one electron less)', 'red': 'Reduction (one electron more)'}
+SCAN = re.compile(r'\s*([BAD])((?:\s+\d+){2,4})\s*=\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*,\s*(\d+)\s*$', re.I)
 AUX_CHOICES = ('auto', 'AutoAux', 'def2/J', 'def2/JK', 'none')
 # Ready-made /C sets. AutoAux with a diffuse basis turns linearly dependent on larger flat molecules and ORCA stops
 # (manual 1.7.8; pentacene/def2-TZVPD), so it is only the fallback for bases that are not listed here.
@@ -99,6 +113,30 @@ PRESETS = {                                                 # name: (description
         'Optimisation, frequencies, then ORCA_ESD with a vertical-gradient (VG) model: band shape and the shift '
         'between the band maximum and the vertical excitation. Add the shift to the TDDFT value.',
         {'freq': True, 'esd': True}),
+    'IR and Raman spectrum': (
+        'Optimisation, then frequencies with IR and Raman intensities. The vibrations can be watched in the results.',
+        {'freq': True, 'raman': True, 'tddft': False}),
+    'NMR shifts': (
+        'Optimisation, then PBE0/pcSseg-2 shieldings (GIAO). The results open in Spinora, which compares them with your spectrum.',
+        {'nmr': True, 'tddft': False}),
+    'Orbitals and electron density': (
+        'Optimisation, then HOMO-1 to LUMO+1 and the density as grids, seen in 3D in the results.', {'orbitals': True, 'tddft': False}),
+    'Transition state from a scan': (
+        'Moves one distance, angle or dihedral in steps with xTB. The highest point is a guess for the next preset.',
+        {'path': 'scan', 'tddft': False, 'optimise': False, 'xtb_preopt': False}),
+    'Transition state between two structures (NEB-TS)': (
+        'xTB finds the path from this structure to the product; DFT then optimises the transition state, checks its frequencies and follows '
+        'it both ways (IRC). Both structures need the same atoms in the same order.',
+        {'path': 'neb', 'irc': True, 'freq': True, 'tddft': False, 'optimise': False, 'xtb_preopt': False}),
+    'Transition state from a guess': (
+        'Optimises to the transition state from a geometry close to it, checks its frequencies and follows it both ways (IRC).',
+        {'path': 'ts', 'irc': True, 'freq': True, 'tddft': False, 'optimise': False, 'xtb_preopt': False}),
+    'Redox potential': (
+        'Optimisation and frequencies of the molecule and of its oxidised or reduced form in the solvent; the potential against the hydrogen '
+        'electrode is in the results. Expect errors of 0.1 to 0.3 V.', {'redox': 'ox', 'freq': True, 'tddft': False}),
+    'pKa': (
+        'Optimisation and frequencies of the acid and its base in water. The absolute value can be several units off; with a similar acid of '
+        'known pKa as reference it is much better.', {'acid': True, 'freq': True, 'tddft': False}),
     'DLPNO-STEOM-CCSD excitations': (
         'Coupled-cluster excitation energies on the optimised geometry (hours; needs ~2 GB per core).',
         {'tddft': False, 'steom': True}),
@@ -117,6 +155,7 @@ class Step:
     makes_geometry: bool = False                            # an optimisation: name.xyz is the new geometry
     before: list = field(default_factory=list)              # shell lines to run first (in the job folder)
     after_files: list = field(default_factory=list)
+    copies: list = field(default_factory=list)              # [(names to try in turn, new name)] before the step
 
 
 def _is(fun, group):
@@ -212,9 +251,10 @@ def _geom(c, path):
     return f'* xyzfile {c.charge} {c.mult} {path}\n'
 
 
-def steps(c, ram_mb=0, double_bonds=()):
+def steps(c, ram_mb=0, double_bonds=(), homo=None, ox_mult=None):
     """The chain of Steps for Calc c. The first reads start.xyz. ram_mb lets memory-hungry steps use fewer cores.
-    double_bonds: structure.double_bonds(), held as they are in the conformer search."""
+    double_bonds: structure.double_bonds(), held as they are in the conformer search. homo: the number of the highest filled orbital
+    (counted from 0). ox_mult: the multiplicity of the oxidised or reduced form."""
     out = []
     geom = 'start.xyz'
     n = 0
@@ -241,9 +281,30 @@ def steps(c, ram_mb=0, double_bonds=()):
         text = f'! XTB2 Opt{alpb}\n%geom maxiter 500 end\n' + _geom(c, geom)
         out.append(Step(name, 'xTB pre-optimisation', text, makes_geometry=True))
         geom = name + '.xyz'
+    if c.path:
+        name = nxt({'scan': 'scan', 'neb': 'neb'}.get(c.path, 'ts'))
+        pal = f'%maxcore {c.maxcore}\n%pal nprocs {c.nprocs} end\n'
+        if c.path == 'scan':
+            m = SCAN.match(c.scan)
+            kind, atoms, a, b, k = m.groups() if m else ('B', ' 0 1', '1.5', '3.0', '12')
+            scan_text = f'%geom Scan\n    {kind.upper()} {" ".join(atoms.split())} = {a}, {b}, {k}\n  end\nend\n'
+            out.append(Step(name, f'xTB scan of {kind.upper()} {" ".join(atoms.split())}', f'! XTB2 Opt{alpb}\n{scan_text}{pal}' + _geom(c, geom)))
+            return out
+        copies = []
+        if c.path == 'neb':
+            out.append(Step(name, 'xTB path to the product (NEB-TS)', f'! XTB2 NEB-TS{alpb}\n%neb\n  Product "product.xyz"\n  PreOpt true\nend\n{pal}' + _geom(c, geom)))
+            copies = [((name + '_NEB-TS_converged.xyz', name + '.xyz'), 'ts_guess.xyz')]
+            geom = 'ts_guess.xyz'; name = nxt('ts')
+        text = _dft_line(c, c.opt_functional, c.opt_basis, 'OptTS Freq') + '%geom\n  Calc_Hess true\nend\n' + _common(c, fun=c.opt_functional) + block + _geom(c, geom)
+        out.append(Step(name, f'{c.opt_functional}/{c.opt_basis} transition state + frequencies', text, makes_geometry=True, copies=copies))
+        ts, geom = name, name + '.xyz'
+        if c.irc:
+            name = nxt('irc')
+            text = _dft_line(c, c.opt_functional, c.opt_basis, 'IRC') + '%irc\n  MaxIter 40\n  InitHess Read\n  Hess_Filename "ts.hess"\nend\n' + _common(c, fun=c.opt_functional) + block + _geom(c, geom)
+            out.append(Step(name, f'{c.opt_functional}/{c.opt_basis} path down both sides (IRC)', text, copies=[((ts + '.hess',), 'ts.hess')]))
     if c.optimise:
         name = nxt('opt')
-        job = 'Opt Freq' if c.freq and not c.esd else 'Opt'
+        job = 'Opt Freq' + (' Raman' if c.raman else '') if c.freq and not c.esd else 'Opt'
         text = _dft_line(c, c.opt_functional, c.opt_basis, job) + _common(c, fun=c.opt_functional) + block + _geom(c, geom)
         out.append(Step(name, f'{c.opt_functional}/{c.opt_basis} optimisation' + (' + frequencies' if 'Freq' in job
                                                                                  else ''), text, makes_geometry=True))
@@ -251,16 +312,33 @@ def steps(c, ram_mb=0, double_bonds=()):
         freq_name = name if 'Freq' in job else ''
     else:
         freq_name = ''
-    if (c.freq and not freq_name) or c.esd:
+    if (c.freq and not freq_name and not c.path) or c.esd:
         if not freq_name:
             name = nxt('freq')
-            text = _dft_line(c, c.opt_functional, c.opt_basis, 'Freq') + _common(c, fun=c.opt_functional) + block + _geom(c, geom)
+            text = _dft_line(c, c.opt_functional, c.opt_basis, 'Freq Raman' if c.raman else 'Freq') + _common(c, fun=c.opt_functional) + block + _geom(c, geom)
             out.append(Step(name, f'{c.opt_functional}/{c.opt_basis} frequencies', text))
             freq_name = name
-    if not c.optimise and not c.tddft and not c.esd and not c.steom and not c.freq:
+    if not c.optimise and not c.tddft and not c.esd and not c.steom and not c.freq and not c.path and not c.nmr and not c.orbitals:
         name = nxt('sp')
         text = _dft_line(c, c.opt_functional, c.opt_basis, '') + _common(c, fun=c.opt_functional) + block + _geom(c, geom)
         out.append(Step(name, f'{c.opt_functional}/{c.opt_basis} single point', text))
+    if c.redox or c.acid:                                   # the other form, relaxed in the same solvent with the same method
+        o = replace(c, charge=c.charge + (1 if c.redox == 'ox' else -1), mult=c.mult if not c.redox else ox_mult or (2 if c.mult == 1 else c.mult - 1))
+        what, start = ('oxidised form', geom) if c.redox == 'ox' else ('reduced form', geom) if c.redox else ('base', 'base.xyz')
+        name = nxt({'ox': 'oxidised', 'red': 'reduced'}.get(c.redox, 'base') + '_opt')
+        text = _dft_line(o, c.opt_functional, c.opt_basis, 'Opt Freq') + _common(c, fun=c.opt_functional) + block + _geom(o, start)
+        out.append(Step(name, f'{c.opt_functional}/{c.opt_basis} optimisation + frequencies, {what}', text, makes_geometry=True))
+    if c.nmr:
+        name = nxt('nmr'); n = replace(c, aux='AutoAux' if c.aux == 'auto' else c.aux)
+        text = _dft_line(n, c.nmr_functional, c.nmr_basis, 'NMR', disp=False) + _common(c, fun=c.nmr_functional) + block + _geom(c, geom)
+        out.append(Step(name, f'{c.nmr_functional}/{c.nmr_basis} NMR shieldings', text))
+    if c.orbitals:
+        name = nxt('orbitals'); grid = ''.join(f'  dim{k} 60\n' for k in (1, 2, 3))
+        if homo is not None:
+            grid += ''.join(f'  MO("{f}.cube", {n}, 0);\n' for f, n in (('homo-1', homo - 1), ('homo', homo), ('lumo', homo + 1), ('lumo+1', homo + 2)) if n >= 0)
+        grid += '  ElDens("density.cube");\n' + ('  SpinDens("spin.cube");\n' if c.mult > 1 else '')
+        text = _dft_line(c, c.opt_functional, c.opt_basis, '') + _common(c, fun=c.opt_functional) + block + f'%plots\n  Format Gaussian_Cube\n{grid}end\n' + _geom(c, geom)
+        out.append(Step(name, f'{c.opt_functional}/{c.opt_basis} orbitals and density', text))
     if c.tddft:
         name = nxt('tddft')
         cores, mem = dh_tddft_cores(c, ram_mb) if _is(c.td_functional, DOUBLE_HYBRIDS) else (c.nprocs, c.maxcore)
@@ -301,6 +379,20 @@ def steps(c, ram_mb=0, double_bonds=()):
 def blockers(c, ram_mb=0):
     """Combinations that ORCA rejects or that give wrong numbers: Run stays off while any is listed."""
     out = []
+    if c.path == 'scan' and not SCAN.match(c.scan):
+        out.append('Write what to scan as B 0 1 = 1.5, 3.0, 12: a distance (B), angle (A) or dihedral (D), its atoms counted from 0, from, to, number of steps.')
+    elif c.path == 'scan' and len(SCAN.match(c.scan).group(2).split()) != 'BAD'.index(c.scan.strip()[0].upper()) + 2:
+        out.append('A distance needs 2 atoms, an angle 3, a dihedral 4.')
+    if (c.redox or c.acid) and not (c.optimise and c.freq):
+        out.append('Redox potentials and pKa need the optimisation and the frequencies.')
+    if c.redox and c.acid:
+        out.append('Redox potential and pKa: one at a time.')
+    if c.acid and c.solvent != 'water':
+        out.append('pKa: only in water, the energy of the proton is known there.')
+    if c.path and (c.redox or c.acid or c.optimise):
+        out.append('A transition state is searched for in a job of its own: turn off the optimisation, redox potential and pKa.')
+    if c.raman and not c.freq:
+        out.append('Raman needs the frequencies.')
     if c.aux == 'def2/J' and (c.ri == 'RI-JK' or c.gpu):
         out.append('RI-JK with def2/J: RI-JK fits exchange too and needs def2/JK or AutoAux.')
     if c.aux in ('def2/JK',) and c.ri in ('RIJCOSX', 'RIJCOSX + COSX26', 'RI-J only (pure DFT)', 'RIJONX') \

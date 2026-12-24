@@ -1,21 +1,28 @@
 """gui.py - the window: Structure (open a Kekulex drawing, MOL/SDF, SMILES or XYZ; build 3D), Calculation (a preset,
 its options, the inputs it will write), Jobs (the queue and the results of a job, with the spectrum)."""
 import csv
+import dataclasses
 import math
 import os
+import re
 import subprocess
+import sys
 import time
 
+import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
 from PyQt6 import QtCore, QtGui, QtWidgets
 
-from . import mdview, manual as manual_mod, parse, protocols, runner, settings as settings_mod, structure, theme
+from . import machines, mdview, manual as manual_mod, parse, protocols, results as parse_results, remote, runner, settings as settings_mod, structure, theme
+from .background import background
 from .editor import InputEditor
-
-COLOURS = {'H': '#d9d9d9', 'C': '#404040', 'N': '#3050f8', 'O': '#ff2010', 'S': '#e0c030', 'F': '#90e050',
-           'Cl': '#1ff01f', 'Br': '#a62929', 'P': '#ff8000', 'B': '#ffb5b5', 'I': '#940094'}
-
+from .files_gui import FilesPage
+from .machines_gui import MachinesDialog
+from .molview import MolView
+from .panels import PANELS
+from .terminal import TerminalPage
+from .tools import Average, Batch, Reaction, RedoxPka, files_for, potential, redox_pka, steps_for
 
 def _row(*widgets):
     w = QtWidgets.QWidget()
@@ -77,7 +84,8 @@ class SettingsDialog(QtWidgets.QDialog):
 
         def browse(edit):
             b = QtWidgets.QPushButton('…')
-            b.setFixedWidth(32)
+            b.setFixedWidth(36)
+            b.setObjectName('mini')
             b.clicked.connect(lambda: self._browse(edit))
             return _row(edit, b)
         detect = QtWidgets.QPushButton('Detect everything again')
@@ -99,6 +107,11 @@ class SettingsDialog(QtWidgets.QDialog):
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         form.addRow(bb)
+        if s.system == 'Windows':                           # ORCA belongs to the machines there (File > Machines)
+            for w in (self.system, self.orca_dir.parentWidget(), self.mpi_dir.parentWidget(), self.mpi_version, self.libs, self.nprocs.parentWidget(),
+                      self.maxcore.parentWidget(), detect, *([self.kekulex.parentWidget()] if getattr(sys, 'frozen', False) else [])):
+                form.setRowVisible(w, False)
+            self.resize(760, 200)
         for w in (self.orca_dir, self.mpi_dir, self.libs):
             w.editingFinished.connect(self.check)
         self.nprocs.valueChanged.connect(self.check)
@@ -147,39 +160,8 @@ class SettingsDialog(QtWidgets.QDialog):
     def check(self):
         s = self.result_settings()
         msgs = s.problems() + s.warnings()
-        self.msgs.setText('\n'.join('• ' + m for m in msgs) if msgs else 'Everything needed was found.')
-
-
-class Preview3D(FigureCanvasQTAgg):
-    """Ball-and-stick view of the current geometry (drag to turn it)."""
-
-    def __init__(self):
-        self.fig = Figure(figsize=(4, 3.4), tight_layout=True)
-        super().__init__(self.fig)
-        self.ax = self.fig.add_subplot(projection='3d')
-        self.show_structure(None)
-
-    def show_structure(self, s):
-        ax = self.ax
-        ax.clear()
-        ax.set_axis_off()
-        if s is None or not s.xyz:
-            ax.text2D(0.5, 0.5, 'No 3D geometry yet', ha='center', transform=ax.transAxes, color=theme.MUTED,
-                      family=theme.FAMILY, fontsize=theme.SIZE)
-            self.draw_idle()
-            return
-        xs, ys, zs = zip(*[(x, y, z) for _, x, y, z in s.xyz])
-        if s.mol is not None and s.mol.GetNumAtoms() == len(s.xyz):
-            for b in s.mol.GetBonds():
-                i, j = b.GetBeginAtomIdx(), b.GetEndAtomIdx()
-                ax.plot([xs[i], xs[j]], [ys[i], ys[j]], [zs[i], zs[j]], color='#9AA8B6', lw=1.8)
-        ax.scatter(xs, ys, zs, c=[COLOURS.get(el, '#ff69b4') for el, *_ in s.xyz],
-                   s=[25 if el == 'H' else 70 for el, *_ in s.xyz], edgecolors='black', linewidths=0.4, depthshade=False)
-        span = max(max(v) - min(v) for v in (xs, ys, zs)) / 2 or 1
-        for setter, v in ((ax.set_xlim, xs), (ax.set_ylim, ys), (ax.set_zlim, zs)):
-            mid = (max(v) + min(v)) / 2
-            setter(mid - span, mid + span)
-        self.draw_idle()
+        self.msgs.setText('Where ORCA is and what it may use is set for each machine in File > Machines.' if s.system == 'Windows' else
+                          '\n'.join('• ' + m for m in msgs) if msgs else 'Everything needed was found.')
 
 
 class SpectrumPlot(FigureCanvasQTAgg):
@@ -228,6 +210,9 @@ class MainWindow(QtWidgets.QMainWindow):
     def __init__(self, s):
         super().__init__()
         self.s = s
+        self.machines = machines.load()
+        self.syncing, self.last_sync, self.offline = set(), {}, {}
+        self.states, self.product, self.tray = None, None, None
         self.mols = []
         self.mol = None
         self.steps, self.editors = [], []
@@ -242,7 +227,14 @@ class MainWindow(QtWidgets.QMainWindow):
         tabs.setDocumentMode(True)
         tabs.addTab(self._calc_page(), 'Structure and calculation')
         tabs.addTab(self._jobs_page(), 'Jobs and results')
-        tabs.addTab(self._manual_page(), 'ORCA manual')
+        self.files = FilesPage(lambda: self.machines, lambda: runner.jobs(self.s.jobs_dir), self.manual)
+        self.files.start_in = self.s.jobs_dir
+        self.terminals = TerminalPage(lambda: self.machines)
+        self.files.terminal.connect(self.terminal_in)
+        tabs.addTab(self.files, 'Files')
+        tabs.addTab(self.terminals, 'Terminal')
+        self.manual_page = self._manual_page()
+        tabs.addTab(self.manual_page, 'ORCA manual')
         self.tabs = tabs
         central = QtWidgets.QWidget()
         cl = QtWidgets.QVBoxLayout(central)
@@ -257,7 +249,12 @@ class MainWindow(QtWidgets.QMainWindow):
         m = self.menuBar().addMenu('&File')
         m.addAction('Open structure…', 'Ctrl+O', self.open_file)
         m.addAction('Settings…', self.edit_settings)
-        m.addAction('Add Manta to the start menu', self.install_launcher)
+        m.addAction('Machines…', self.edit_machines)
+        m.addSeparator()
+        m.addAction('Start here (projects and programs)…', self.open_home)
+        m.addAction('Samples: what each one has…', self.open_samples)
+        if self.s.system != 'Windows':
+            m.addAction('Add Manta to the start menu', self.install_launcher)
         m.addSeparator()
         m.addAction('Quit', 'Ctrl+Q', self.close)
         v = self.menuBar().addMenu('&View')
@@ -266,10 +263,56 @@ class MainWindow(QtWidgets.QMainWindow):
             act = v.addAction(text)
             act.setShortcuts([QtGui.QKeySequence(k) for k in keys])
             act.triggered.connect(lambda _=False, st=step: self.change_text_size(st))
-        self.timer = QtCore.QTimer(self, interval=5000, timeout=self.refresh_jobs)
+        v.addSeparator()
+        act = v.addAction('The look of every figure…', self.open_style)
+        act.setToolTip('The figure style the five programs share. The plots here keep their own look; the style is used '
+                       'where a figure is drawn again for saving (Export figure in Spinora, Figure for publication in '
+                       'Xpectra).')
+        t = self.menuBar().addMenu('&Tools')
+        t.addAction('Many calculations…', lambda: Batch(self).exec())
+        t.addSeparator()
+        t.addAction('Compare with experiment…', self.compare_dialog)
+        t.addAction('Reaction energy…', lambda: Reaction(self).exec())
+        t.addAction('Redox potentials and pKa…', lambda: RedoxPka(self).exec())
+        t.addAction('Average over conformers…', lambda: Average(self).exec())
+        h = self.menuBar().addMenu('&Help')
+        h.addAction('About Manta', self.about)
+        h.addAction('Updates of all the programs…', self.all_updates)
+        self.timer = QtCore.QTimer(self, interval=5000, timeout=self.tick)
         self.timer.start()
+        self.files.set_machines()
+        self.machine_changed()
         self.apply_preset()
         self.refresh_jobs()
+
+    def open_home(self):
+        """File: the projects you had open lately, and the other programs of the pack."""
+        import home_window
+
+        class Me:                                            # the home window only wants to know which program it is
+            name = 'Manta'
+        return home_window.show(Me(), self)
+
+    def open_samples(self):
+        """File: one row per project, one column per technique, across the five programs."""
+        import shared_tools
+        return shared_tools.SamplesDialog(self).exec()
+
+    def open_style(self):
+        """View: the one figure style all the programs share."""
+        import shared_tools
+        return shared_tools.StyleDialog(self).exec()
+
+    def all_updates(self):
+        """Help: is a newer version of Manta, Diakris, Xpectra, Kekulex or Spinora out."""
+        import update_all
+        rows = update_all.look()
+        lines = [f"{r['program']}: {r['says']}" for r in rows]
+        box = QtWidgets.QMessageBox(self)
+        box.setWindowTitle('Updates')
+        box.setText(update_all.summary(rows))
+        box.setDetailedText('\n'.join(lines))
+        box.exec()
 
     # ---- structure and calculation page -------------------------------------------------------------------------
     def _calc_page(self):
@@ -294,7 +337,7 @@ class MainWindow(QtWidgets.QMainWindow):
         build.clicked.connect(self.build)
         save = QtWidgets.QPushButton('Save .xyz…')
         save.clicked.connect(self.save_xyz)
-        self.view = Preview3D()
+        self.view = MolView()
         lay.addWidget(open_b)
         lay.addWidget(self.smiles_in)
         lay.addWidget(_row('Molecule', self.mol_combo))
@@ -318,7 +361,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.solvent = _combo(['gas phase'] + list(protocols.SOLVENTS), 'water')
         self.smd = QtWidgets.QCheckBox('SMD (else plain CPCM)')
         self.steps_box = {k: QtWidgets.QCheckBox(t) for k, t in (
-            ('conformers', 'Conformer search (GOAT)'), ('xtb_preopt', 'xTB pre-optimisation'), ('optimise', 'DFT optimisation'), ('freq', 'Frequencies'),
+            ('conformers', 'Conformer search (GOAT)'), ('xtb_preopt', 'xTB pre-optimisation'), ('optimise', 'DFT optimisation'), ('freq', 'Frequencies'), ('raman', 'Raman intensities'),
+            ('nmr', 'NMR shieldings'), ('orbitals', 'Orbitals and density (3D)'), ('irc', 'Path down from the TS (IRC)'), ('acid', 'Base as well (pKa)'),
             ('tddft', 'TDDFT excited states'), ('esd', 'Vibronic band (ESD)'), ('steom', 'DLPNO-STEOM-CCSD'))}
         grid = QtWidgets.QGridLayout()
         for k, (key, cb) in enumerate(self.steps_box.items()):
@@ -378,8 +422,36 @@ class MainWindow(QtWidgets.QMainWindow):
         form.addRow('Solvent', _row(self.solvent, self.smd))
         form.addRow('Geometry method', _row(self.opt_fun, self.opt_basis, self.disp))
         form.addRow('Excited states', _row(self.td_fun, self.td_basis, 'roots', self.nroots, self.tda))
+        self.path = QtWidgets.QComboBox()
+        for k, t in protocols.PATHS.items():
+            self.path.addItem(t, k)
+        self.scan = QtWidgets.QLineEdit()
+        self.scan.setPlaceholderText('B 0 1 = 1.5, 3.0, 12')
+        self.scan.setToolTip('B two atoms, A three, D four (counted from 0) = from, to, number of steps')
+        self.b_product = QtWidgets.QPushButton('Product…')
+        self.b_product.setToolTip('An .xyz with the same atoms in the same order')
+        self.b_product.clicked.connect(self.choose_product)
+        form.addRow('Transition state', _row(self.path, self.scan, self.b_product))
+        self.redox = QtWidgets.QComboBox()
+        for k, t in protocols.REDOX.items():
+            self.redox.addItem(t, k)
+        self.acid_h = QtWidgets.QComboBox()
+        self.acid_h.setToolTip('The hydrogen the acid loses')
+        form.addRow('Redox', self.redox)
+        form.addRow('Acidic hydrogen', self.acid_h)
+        self.form = form
+        self.path.currentIndexChanged.connect(self.mark_stale)
+        self.redox.currentIndexChanged.connect(self.mark_stale)
+        self.scan.textChanged.connect(self.mark_stale)
         form.addRow(approx)
         form.addRow('Extra keywords', self.extra)
+        self.machine = QtWidgets.QComboBox()
+        self.machine.setMinimumWidth(200)
+        self.fill_machines()
+        self.machine.currentIndexChanged.connect(self.machine_changed)
+        b_machines = QtWidgets.QPushButton('Machines…')
+        b_machines.clicked.connect(self.edit_machines)
+        form.addRow('Run on', _row(self.machine, b_machines, None))
         form.addRow('Resources', _row(self.nprocs, 'cores', self.maxcore, None))
         form.addRow('Job name', self.job_name)
         form.addRow(self.block_label)
@@ -410,10 +482,169 @@ class MainWindow(QtWidgets.QMainWindow):
         rl.addWidget(self.stale_label)
         rl.addWidget(_row(refresh, None, only, run))
         page.addWidget(left)
-        page.addWidget(mid)
+        mid_scroll = QtWidgets.QScrollArea()                # a low window scrolls instead of squeezing the rows
+        mid_scroll.setWidgetResizable(True)
+        mid_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        holder = QtWidgets.QWidget()
+        holder.setObjectName('plain')
+        hl = QtWidgets.QVBoxLayout(holder)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.addWidget(mid)
+        mid_scroll.setWidget(holder)
+        mid_scroll.setMinimumWidth(mid.minimumSizeHint().width() + 20)
+        page.addWidget(mid_scroll)
         page.addWidget(right)
         page.setSizes([380, 470, 550])
         return page
+
+    # ---- machines ---------------------------------------------------------------------------------------------------
+    def fill_machines(self, pick=None):
+        self.machine.blockSignals(True)
+        keep = pick or self.machine.currentText()
+        self.machine.clear()
+        if self.s.system != 'Windows':
+            self.machine.addItem('This computer', None)
+        for m in self.machines:
+            self.machine.addItem(m.name, m.name)
+            self.machine.setItemData(self.machine.count() - 1, m.where(), QtCore.Qt.ItemDataRole.ToolTipRole)
+        if not self.machine.count():
+            self.machine.addItem('No machine yet', '')
+        self.machine.setCurrentIndex(max(0, self.machine.findText(keep)))
+        self.machine.blockSignals(False)
+
+    def named(self, name):
+        return next((m for m in self.machines if m.name == name), None)
+
+    def target(self):
+        """The machine chosen in Run on; None is this computer's own bash (Linux, macOS, Manta inside WSL)."""
+        return self.named(self.machine.currentData())
+
+    def ram(self):
+        m = self.target()
+        return (self.s.ram_mb if m is None else m.ram_mb if m.queue == 'none' else 0)      # a cluster's nodes are not its login computer
+
+    def machine_changed(self, *_):
+        m = self.target() or self.s
+        here = self.target() is None or m.kind != 'ssh'
+        self.nprocs.setMaximum(os.cpu_count() or 64 if here else 1024)
+        self.maxcore.setMaximum(256000)
+        self.nprocs.setValue(m.nprocs)
+        self.maxcore.setValue(m.maxcore)
+        has_cuest = any('cuest' in d.lower() for d in m.extra_libs)
+        self.gpu.setEnabled(has_cuest)
+        self.gpu.setChecked(self.gpu.isChecked() and has_cuest)
+        self.gpu.setToolTip('Wrong energies with range-separated functionals in ORCA 7.0; fine for B3LYP, PBE0, HF'
+                            if has_cuest else 'cuEST was not found on this machine')
+        if hasattr(self, 'tabs'):
+            self.mark_stale()
+            self.update_header()
+
+    def set_machines(self, items, pick=None):
+        self.machines = items
+        machines.save(items)
+        self.offline.clear()
+        self.fill_machines(pick)
+        self.files.set_machines()
+        self.machine_changed()
+
+    def edit_machines(self):
+        d = MachinesDialog(self.machines, self)
+        if d.exec():
+            if d.renamed:
+                remote.rename_machine(self.s.jobs_dir, d.renamed)
+            self.set_machines(d.items)
+            self.refresh_jobs()
+
+    def find_machines(self):
+        """The first time on Windows: WSL with ORCA in it, or an ORCA for Windows, and the jobs that are there already."""
+        def found(items):
+            if self.machines:
+                return
+            if not items:
+                self.status.showMessage('ORCA was not found in WSL or on this computer. Add a machine in File > Machines.', 15000)
+                return
+            self.set_machines(items)
+            for m in items:
+                if m.kind == 'wsl':
+                    self.fetch_jobs(m, quiet=True)
+        self.status.showMessage('Looking for ORCA in WSL and on this computer…', 15000)
+        background(self, machines.first_machines, found, lambda e: None, quiet=True)
+
+    def fetch_jobs(self, m, quiet=False):
+        self.status.showMessage(f'Copying the jobs of {m.name}…', 60000)
+
+        def done(n):
+            self.status.showMessage(f'{n} new jobs from {m.name}' if n else f'No new jobs on {m.name}', 8000)
+            self.refresh_jobs()
+        background(self, lambda: remote.fetch(self.s.jobs_dir, m), done,
+                   lambda t: (self.status.clearMessage(), None if quiet or not t else QtWidgets.QMessageBox.warning(self, m.name, t)),
+                   conn=machines.connect(m), quiet=quiet)
+
+    def fill_fetch(self):
+        self.fetch_menu.clear()
+        for m in self.machines:
+            if m.kind != 'windows':
+                self.fetch_menu.addAction(m.name, lambda m=m: self.fetch_jobs(m))
+        if self.fetch_menu.isEmpty():
+            self.fetch_menu.addAction('Add a machine…', self.edit_machines)
+
+    def tick(self):
+        self.refresh_jobs()
+        self.sync_jobs()
+
+    def sync_jobs(self, asked=False):
+        """Looks at the machines with jobs that still run. asked: the user pressed Refresh, so a password may be asked for and finished
+        jobs are looked at too; by itself Manta only uses connections that need no answer."""
+        by = {}
+        for d in runner.jobs(self.s.jobs_dir):
+            r = remote.read(d)
+            if r and (asked or r.get('live')) and not (r.get('gone') and not asked):
+                by.setdefault(r['machine'], []).append(d)
+        for name, dirs in by.items():
+            m = self.named(name)
+            if m is None or name in self.syncing or not asked and (
+                    name in self.offline and time.time() < self.offline[name][1] or time.time() - self.last_sync.get(name, 0) < (30 if m.kind == 'ssh' else 8)):
+                continue
+            self.syncing.add(name)
+
+            def done(changed, name=name):
+                self.syncing.discard(name)
+                self.last_sync[name] = time.time()
+                self.offline.pop(name, None)
+                if changed:
+                    self.refresh_jobs()
+
+            def failed(e, name=name):
+                self.syncing.discard(name)
+                needs = isinstance(e, (machines.NeedPassword, machines.UnknownHost)) or e == ''
+                self.offline[name] = ('press Refresh to connect' if needs else str(e), time.time() + (1e9 if needs else 120))
+                self.update_header()
+            background(self, lambda dirs=dirs, m=m: remote.sync(dirs, m), done, failed, conn=machines.connect(m), quiet=not asked)
+
+    def refresh_asked(self):
+        self.refresh_jobs()
+        self.sync_jobs(asked=True)
+
+    def terminal_in(self, side, path):
+        self.tabs.setCurrentWidget(self.terminals)
+        if side == 'there':
+            self.terminals.open_machine(self.files.m, path)
+        elif sys.platform == 'win32':
+            self.terminals.open_local('PowerShell', ['powershell.exe', '-NoLogo'], path)
+        else:
+            self.terminals.open_local('Terminal', [os.environ.get('SHELL') or 'bash'], path)
+
+    def closeEvent(self, e):
+        if self.files.stop and QtWidgets.QMessageBox.question(self, 'Manta', 'Files are still being copied. Close anyway?') != \
+                QtWidgets.QMessageBox.StandardButton.Yes:
+            e.ignore()
+            return
+        self.timer.stop()
+        if self.tray is not None:
+            self.tray.hide()
+        self.terminals.close_all()
+        machines.close_all()
+        e.accept()
 
     def show_settings_messages(self):
         msgs = self.s.problems()
@@ -425,8 +656,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if d.exec():
             self.s = d.result_settings()
             self.s.save()
-            self.nprocs.setValue(self.s.nprocs)
-            self.maxcore.setValue(self.s.maxcore)
+            self.machine_changed()
             self.refresh_jobs()
             self.update_header()
 
@@ -451,7 +681,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.mol_combo.blockSignals(True)
         self.mol_combo.clear()
         for m in mols:
-            self.mol_combo.addItem(f'{m.name}: {m.formula()}' + (f'  ({m.smiles()})' if m.mol is not None else ''))
+            smi = m.smiles() if m.mol is not None else ''
+            self.mol_combo.addItem(f'{m.name}: {m.formula()}' + (f'  ({smi})' if smi else ''))
         self.mol_combo.blockSignals(False)
         self.pick_molecule(0)
 
@@ -462,7 +693,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.charge.setValue(self.mol.charge)
         self.mult.setValue(self.mol.mult)
         self.show_info()
-        self.view.show_structure(self.mol)
+        self.show_molecule()
         self.mark_stale()
 
     def charge_changed(self, *_):
@@ -474,6 +705,15 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.mult.setValue(structure.Structure.lowest_mult(self.mol.electrons()))
                 self.mult.blockSignals(False)
         self.mark_stale()
+
+    def show_molecule(self):
+        m = self.mol
+        self.view.set_atoms([a[0] for a in m.xyz], np.array([a[1:] for a in m.xyz], float)) if m.xyz else self.view.set_atoms([], [])
+        keep = self.acid_h.currentText()
+        self.acid_h.clear()
+        for i, t in m.acid_hydrogens():
+            self.acid_h.addItem(f'H{i} of the {t}', i)
+        self.acid_h.setCurrentIndex(max(0, self.acid_h.findText(keep)))
 
     def show_info(self):
         m = self.mol
@@ -497,7 +737,7 @@ class MainWindow(QtWidgets.QMainWindow):
         finally:
             QtWidgets.QApplication.restoreOverrideCursor()
         self.show_info()
-        self.view.show_structure(self.mol)
+        self.show_molecule()
         self.mark_stale()
 
     def save_xyz(self):
@@ -525,6 +765,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.td_basis.setCurrentText(c.td_basis)
         self.nroots.setValue(c.nroots)
         self.tda.setChecked(c.tda)
+        for w, v in ((self.path, c.path), (self.redox, c.redox)):
+            w.blockSignals(True)
+            w.setCurrentIndex(w.findData(v))
+            w.blockSignals(False)
         self.mark_stale()
 
     def calc(self):
@@ -540,7 +784,32 @@ class MainWindow(QtWidgets.QMainWindow):
             scf_conv=self.scf_conv.currentText(), opt_conv='' if self.opt_conv.currentIndex() == 0 else
             self.opt_conv.currentText(), scf_solver='' if self.scf_solver.currentIndex() == 0 else
             self.scf_solver.currentText(), gpu=self.gpu.isChecked(),
+            path=self.path.currentData(), scan=self.scan.text().strip(), redox=self.redox.currentData(),
             **{k: cb.isChecked() for k, cb in self.steps_box.items()})
+
+    def show_rows(self, c):
+        self.scan.setVisible(c.path == 'scan')
+        self.b_product.setVisible(c.path == 'neb')
+        self.form.setRowVisible(self.acid_h, c.acid)
+        for k in ('raman', 'irc'):
+            self.steps_box[k].setEnabled(c.freq if k == 'raman' else c.path in ('neb', 'ts'))
+
+    def choose_product(self):
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, 'The product', os.path.expanduser('~'), 'XYZ (*.xyz)')
+        if path:
+            try:
+                self.product = structure.load(path)[0]
+                self.b_product.setText(self.product.name)
+            except Exception as e:
+                QtWidgets.QMessageBox.warning(self, 'Could not read the file', str(e))
+
+    def use_geometry(self, atoms, what):
+        """A point of a path becomes the structure to calculate on."""
+        meta = runner.read_meta(self.selected_job()) or {}
+        self.set_molecules([structure.Structure(name=f"{meta.get('molecule', 'molecule')}_ts", xyz=atoms, charge=meta.get('charge', 0), mult=meta.get('mult', 1),
+                                                method=f"{what} in {meta.get('name', '')}")])
+        self.preset.setCurrentText('Transition state from a guess')
+        self.tabs.setCurrentIndex(0)
 
     def mark_stale(self, *_):
         self.preview_stale = True
@@ -557,7 +826,8 @@ class MainWindow(QtWidgets.QMainWindow):
         own = protocols.has_own_dispersion(c.opt_functional)
         self.disp.setEnabled(not own)
         self.disp.setToolTip(f'{c.opt_functional} includes its own dispersion' if own else '')
-        self.steps = protocols.steps(c, self.s.ram_mb, structure.double_bonds(self.mol) if self.mol else ())
+        self.steps = steps_for(c, self.mol, self.ram()) if self.mol else protocols.steps(c, self.ram())
+        self.show_rows(c)
         self.input_tabs.clear()
         self.editors = []
         for st in self.steps:
@@ -568,7 +838,7 @@ class MainWindow(QtWidgets.QMainWindow):
             e.lookup.connect(self.look_up)
             self.input_tabs.addTab(e, st.name)
             self.editors.append(e)
-        notes = protocols.notes(c, self.s.ram_mb)
+        notes = protocols.notes(c, self.ram())
         if self.mol is not None:
             self.mol.charge, self.mol.mult = c.charge, c.mult
             spin = self.mol.check_spin()
@@ -585,7 +855,7 @@ class MainWindow(QtWidgets.QMainWindow):
                                   if lost else ''))
 
     def check_blockers(self, c=None):
-        self.blocked = protocols.blockers(c or self.calc(), self.s.ram_mb)
+        self.blocked = protocols.blockers(c or self.calc(), self.ram())
         self.run_btn.setEnabled(not self.blocked)
         self.run_btn.setToolTip('\n'.join(self.blocked))
         self.block_label.setText('\n'.join('Cannot run: ' + b for b in self.blocked))
@@ -606,14 +876,23 @@ class MainWindow(QtWidgets.QMainWindow):
         if run and getattr(self, 'blocked', None):
             QtWidgets.QMessageBox.warning(self, 'Cannot run', '\n'.join(self.blocked))
             return
-        problems = self.s.problems()
-        if run and problems:
-            QtWidgets.QMessageBox.warning(self, 'Cannot run', '\n'.join(problems) + '\n\nFix it in File > Settings.')
+        m = self.ready_machine(run)
+        if m is False:
+            return
+        try:
+            files = files_for(self.calc(), self.mol, self.product, self.acid_h.currentData())
+        except ValueError as e:
+            QtWidgets.QMessageBox.warning(self, 'Something is missing', str(e))
             return
         for st, e in zip(self.steps, self.editors):          # the inputs as edited
             st.text = e.toPlainText()
         name = self.job_name.text().strip() or f'{self.mol.name}_{self.preset.currentText().split()[0]}'
-        d = runner.prepare(self.s, self.mol, self.steps, name, self.calc())
+        d = runner.prepare(self.s, self.mol, self.steps, name, self.calc(), machine=m, files=files)
+        if m is not None:
+            self.start_on(m, d) if run else self.status.showMessage(f'Written in {d}. Start / continue runs it.', 10000)
+            self.refresh_jobs()
+            self.tabs.setCurrentIndex(1)
+            return
         if run:
             try:
                 how = runner.start(d)
@@ -629,14 +908,89 @@ class MainWindow(QtWidgets.QMainWindow):
         self.refresh_jobs()
         self.tabs.setCurrentIndex(1)
 
+    def ready_machine(self, run=True):
+        """Where the jobs go: a machine, None for this computer's own bash, False when it cannot run (the user was told why)."""
+        m = self.target()
+        if m is None and self.s.system == 'Windows':
+            QtWidgets.QMessageBox.information(self, 'No machine', 'Add the machine that has ORCA first: WSL, a server over SSH or ORCA for Windows.')
+            self.edit_machines()
+            return False
+        if m is not None:
+            m = dataclasses.replace(m, nprocs=self.nprocs.value(), maxcore=self.maxcore.value())
+        problems = self.s.problems() if m is None else m.problems()
+        if run and problems:
+            QtWidgets.QMessageBox.warning(self, 'Cannot run', '\n'.join(problems) + f'\n\nFix it in File > {"Settings" if m is None else "Machines"}.')
+            return False
+        return m
+
+    def run_all(self, m, dirs):
+        """Starts many jobs, one after another; they are in the list at once."""
+        self.refresh_jobs()
+        self.tabs.setCurrentIndex(1)
+        if not dirs:
+            return
+
+        def work():
+            bad = []
+            for d in dirs:
+                try:
+                    remote.start(d, m) if m is not None else runner.start(d)
+                except (machines.UnknownHost, machines.NeedPassword):
+                    raise
+                except Exception as e:
+                    bad.append(f'{os.path.basename(d)}: {e}')
+            return bad
+
+        def done(bad):
+            self.refresh_jobs()
+            self.status.showMessage(f'{len(dirs) - len(bad)} jobs started', 10000)
+            if bad:
+                QtWidgets.QMessageBox.warning(self, 'Not all started', '\n'.join(bad) + '\n\nThey are in the list: Start / continue tries again.')
+        self.status.showMessage(f'Starting {len(dirs)} jobs…', 60000)
+        if m is None:
+            done(work())
+        else:                                               # the connection is tried first: a question must not come halfway
+            background(self, lambda: (machines.connect(m).run('true') if m.kind != 'windows' else None, work())[1], done, conn=machines.connect(m) if m.kind != 'windows' else None)
+
+    def start_on(self, m, d):
+        """Sends the job to its machine and starts it there, without holding the window up."""
+        name = os.path.basename(d)
+        if name in self.syncing:
+            return
+        self.syncing.add(name)                              # one start at a time
+        self.status.showMessage(f'Starting {name} on {m.name}…', 60000)
+
+        def done(how):
+            self.syncing.discard(name)
+            stays = {'windows': 'It keeps running if you close Manta, but not if you turn the computer off.',
+                     'slurm': 'It is in the queue: you can turn this computer off.', 'pbs': 'It is in the queue: you can turn this computer off.'}.get(
+                how, 'It keeps running if you close Manta, but not if you turn the computer off.' if m.kind == 'wsl' else 'It runs there: you can turn this computer off.')
+            self.status.showMessage(f'{name} started on {m.name}. {stays}', 15000)
+            self.refresh_jobs()
+
+        def failed(text):
+            self.syncing.discard(name)
+            self.status.clearMessage()
+            self.refresh_jobs()
+            QtWidgets.QMessageBox.warning(self, 'Not started', (text or f'Not connected to {m.name}.') +
+                                          '\n\nThe job is in the list: Start / continue tries again.')
+        background(self, lambda: remote.start(d, m), done, failed, conn=machines.connect(m))
+
+    def job_machine(self, d):
+        """(whether the job runs on a machine, the machine or None when it is no longer in the list)."""
+        name = (remote.read(d) or {}).get('machine') or (runner.read_meta(d) or {}).get('machine')
+        if name and self.named(name) is None:
+            QtWidgets.QMessageBox.warning(self, name, f'{name} is not in File > Machines any more. Add it again with the same name.')
+        return bool(name), self.named(name) if name else None
+
     # ---- jobs page --------------------------------------------------------------------------------------------------
     def _jobs_page(self):
         page = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical)
         top = QtWidgets.QWidget()
         tl = QtWidgets.QVBoxLayout(top)
-        self.table = QtWidgets.QTableWidget(0, 6)
-        self.table.setHorizontalHeaderLabels(['Job', 'Molecule', 'State', 'Step', 'Time', 'Folder'])
-        self.table.horizontalHeader().setSectionResizeMode(5, QtWidgets.QHeaderView.ResizeMode.Stretch)
+        self.table = QtWidgets.QTableWidget(0, 7)
+        self.table.setHorizontalHeaderLabels(['Job', 'Molecule', 'State', 'Step', 'Time', 'Machine', 'Folder'])
+        self.table.horizontalHeader().setSectionResizeMode(6, QtWidgets.QHeaderView.ResizeMode.Stretch)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -644,7 +998,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.table.setShowGrid(False)
         self.table.itemSelectionChanged.connect(self.show_result)
         b_refresh = QtWidgets.QPushButton('Refresh')
-        b_refresh.clicked.connect(self.refresh_jobs)
+        b_refresh.clicked.connect(self.refresh_asked)
         b_run = QtWidgets.QPushButton('Start / continue')
         b_run.setToolTip('Finished steps are kept; an unfinished optimisation goes on from its last geometry')
         b_run.clicked.connect(self.restart_job)
@@ -653,10 +1007,17 @@ class MainWindow(QtWidgets.QMainWindow):
         b_cancel.clicked.connect(self.cancel_job)
         b_open = QtWidgets.QPushButton('Open folder')
         b_open.clicked.connect(self.open_folder)
+        self.b_there = QtWidgets.QPushButton('Files on the machine')
+        self.b_there.clicked.connect(self.open_there)
+        b_fetch = QtWidgets.QPushButton('Get jobs from')
+        b_fetch.setToolTip('Copies the jobs a machine has and this list does not. Nothing is changed there.')
+        self.fetch_menu = QtWidgets.QMenu(b_fetch)
+        self.fetch_menu.aboutToShow.connect(self.fill_fetch)
+        b_fetch.setMenu(self.fetch_menu)
         tl.addWidget(self.table)
         b_cmp = QtWidgets.QPushButton('Compare with experiment…')
         b_cmp.clicked.connect(self.compare_dialog)
-        tl.addWidget(_row(b_refresh, b_run, b_cancel, b_open, b_cmp, None))
+        tl.addWidget(_row(b_refresh, b_run, b_cancel, b_open, self.b_there, b_cmp, None, b_fetch))
         bottom = QtWidgets.QSplitter()
         self.result_text = QtWidgets.QTextBrowser()
         plot_w = QtWidgets.QWidget()
@@ -679,8 +1040,16 @@ class MainWindow(QtWidgets.QMainWindow):
         self.width_ev.valueChanged.connect(self.show_result)
         pl.addWidget(self.plot, 1)
         pl.addWidget(_row('Experimental λmax', self.exp_nm, 'Broadening', self.width_ev, None))
+        self.result_tabs = QtWidgets.QTabWidget()
+        self.result_tabs.setDocumentMode(True)
+        self.result_tabs.addTab(plot_w, 'UV-Vis')
+        self.panels = [P() for P in PANELS]
+        for p in self.panels:
+            self.result_tabs.setTabVisible(self.result_tabs.addTab(p, p.title), False)
+            if hasattr(p, 'use'):
+                p.use.connect(self.use_geometry)
         bottom.addWidget(self.result_text)
-        bottom.addWidget(plot_w)
+        bottom.addWidget(self.result_tabs)
         bottom.setSizes([600, 700])
         page.addWidget(top)
         page.addWidget(bottom)
@@ -690,13 +1059,14 @@ class MainWindow(QtWidgets.QMainWindow):
     def refresh_jobs(self):
         keep = self.selected_job()
         dirs = runner.jobs(self.s.jobs_dir)
+        self.announce({d: runner.status(d)[0] for d in dirs})
         self.table.blockSignals(True)
         self.table.setRowCount(len(dirs))
         for r, d in enumerate(dirs):
             meta = runner.read_meta(d) or {}
             state, step, secs = runner.status(d)
             vals = [meta.get('name', ''), f"{meta.get('molecule', '')} {meta.get('formula', '')}", state, step,
-                    time.strftime('%H:%M:%S', time.gmtime(secs)) if secs else '', d]
+                    time.strftime('%H:%M:%S', time.gmtime(secs)) if secs else '', meta.get('machine') or (remote.read(d) or {}).get('machine') or 'This computer', d]
             for c, v in enumerate(vals):
                 it = QtWidgets.QTableWidgetItem(v)
                 it.setData(QtCore.Qt.ItemDataRole.UserRole, d)
@@ -713,6 +1083,33 @@ class MainWindow(QtWidgets.QMainWindow):
         if keep:
             self.show_result()
 
+    def announce(self, states):
+        """A notification for every job that ended since the last look."""
+        old, self.states = self.states, states
+        ended = [(d, s) for d, s in states.items() if old and old.get(d) in ('running', 'queued') and s in ('done', 'failed', 'stopped')]
+        if not ended or not QtWidgets.QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        if self.tray is None:
+            self.tray = QtWidgets.QSystemTrayIcon(theme.icon(), self)
+            self.tray.setToolTip('Manta')
+            self.tray.messageClicked.connect(self.show_ended)
+            self.tray.activated.connect(self.show_ended)
+        self.tray.show()
+        self.ended = ended[0][0]
+        words = {'done': 'finished', 'failed': 'failed', 'stopped': 'stopped before the end'}
+        icon = QtWidgets.QSystemTrayIcon.MessageIcon
+        text = '\n'.join(f'{os.path.basename(d)} {words[s]}' for d, s in ended[:4]) + (f'\nand {len(ended) - 4} more' if len(ended) > 4 else '')
+        self.tray.showMessage('Manta', text, icon.Information if all(s == 'done' for _, s in ended) else icon.Warning, 15000)
+
+    def show_ended(self, *_):
+        self.showNormal() if self.isMinimized() else self.show()
+        self.raise_()
+        self.activateWindow()
+        self.tabs.setCurrentIndex(1)
+        for r in range(self.table.rowCount()):
+            if self.table.item(r, 0).data(QtCore.Qt.ItemDataRole.UserRole) == getattr(self, 'ended', None):
+                self.table.selectRow(r)
+
     def selected_job(self):
         rows = self.table.selectionModel().selectedRows() if self.table.selectionModel() else []
         return self.table.item(rows[0].row(), 0).data(QtCore.Qt.ItemDataRole.UserRole) if rows else None
@@ -720,6 +1117,11 @@ class MainWindow(QtWidgets.QMainWindow):
     def restart_job(self):
         d = self.selected_job()
         if d and runner.status(d)[0] not in ('running', 'queued'):
+            away, m = self.job_machine(d)
+            if away:
+                if m:
+                    self.start_on(m, d)
+                return
             if os.path.exists(os.path.join(d, 'status.log')):
                 os.rename(os.path.join(d, 'status.log'), os.path.join(d, f'status.{int(time.time())}.log'))
             runner.start(d)
@@ -729,6 +1131,11 @@ class MainWindow(QtWidgets.QMainWindow):
         d = self.selected_job()
         if d and QtWidgets.QMessageBox.question(self, 'Cancel', f'Stop {os.path.basename(d)}?') == \
                 QtWidgets.QMessageBox.StandardButton.Yes:
+            away, m = self.job_machine(d)
+            if away:
+                if m:
+                    background(self, lambda: remote.cancel(d, m), lambda _: self.refresh_jobs(), conn=machines.connect(m))
+                return
             runner.cancel(d)
             self.refresh_jobs()
 
@@ -741,6 +1148,17 @@ class MainWindow(QtWidgets.QMainWindow):
             subprocess.Popen(['explorer.exe', win])
         else:
             QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(d))
+
+    def open_there(self):
+        d = self.selected_job()
+        r = remote.read(d) if d else None
+        if not r:
+            self.status.showMessage('Select a job that was sent to a machine.', 6000)
+            return
+        _, m = self.job_machine(d)
+        if m:
+            self.tabs.setCurrentWidget(self.files)
+            self.files.show_folder(m, r['dir'])
 
     def show_result(self, *_):
         d = self.selected_job()
@@ -773,7 +1191,7 @@ class MainWindow(QtWidgets.QMainWindow):
                             f'<br><span style="color:{theme.RED}">optimisation did not converge</span>: '
                             'the job goes on from its last geometry with Start / continue')
             geo = os.path.join(d, st['name'] + '.xyz')
-            if 'converged' in r and r['ok'] and not st['name'].endswith('xtb_opt') and os.path.exists(geo):
+            if re.fullmatch(r'\d+_opt', st['name']) and r['ok'] and os.path.exists(geo):
                 html += [f'<br><span style="color:{theme.RED}">Check the shape:</span> {n}'
                          for n in structure.shape_notes(meta.get('smiles'), geo)]
             if r.get('s2'):
@@ -786,7 +1204,10 @@ class MainWindow(QtWidgets.QMainWindow):
                 html.append(f"<br>{len(r['ensemble'])} conformers, {near} within 1 kcal/mol; the lowest "
                             f"({r['ensemble'][0][1]:.0f} % of the population by xTB) goes on")
             if r['imaginary'] is not None:
+                n, ts = len(r['imaginary']), st['name'].endswith('_ts')
                 html.append('<br>imaginary modes: ' + (', '.join(f'{v:.1f}' for v in r['imaginary']) or 'none'))
+                if r['ok'] and n != (1 if ts else 0):
+                    html.append(f' <span style="color:{theme.RED}">' + ('a transition state has exactly one' if ts else 'not a minimum: its energy and spectrum are not of a stable structure') + '</span>')
             if r['states']:
                 html.append('<table cellpadding=3><tr><th>state</th><th>eV</th><th>nm</th><th>f</th></tr>')
                 for s_, ev, nm, f in r['states'][:10]:
@@ -825,7 +1246,12 @@ class MainWindow(QtWidgets.QMainWindow):
                     m = max(v for _, v in spec) or 1
                     curves.append((st['title'].split(' (')[0].replace(' absorption band', ' band (ESD)'), [(1e7 / e, v / m) for e, v in spec if e > 0]))
             html.append('</p>')
+        html += self.free_energies(d, meta, state)
+        bar = self.result_text.verticalScrollBar()
+        at = bar.value() if d == getattr(self, 'shown', None) else 0
         self.result_text.setHtml(''.join(html))
+        bar.setValue(at)
+        self.show_panels(d, meta, state, bool(curves))
         tall = {lab: 0.02 * max((p[1] for p in pts), default=0) for lab, pts in curves}
         lo = min((p[0] for lab, pts in curves for p in pts if p[1] > tall[lab]), default=200)
         hi = max((p[0] for lab, pts in curves for p in pts if p[1] > tall[lab]), default=800)
@@ -838,6 +1264,30 @@ class MainWindow(QtWidgets.QMainWindow):
                       for lab, pts in curves]
         self.plot.show([(lab, [p for p in pts if lo - 30 <= p[0] <= hi + 30]) for lab, pts in curves], sticks, exp,
                        absolute=not esd)
+
+    def show_panels(self, d, meta, state, uv):
+        t, first = self.result_tabs, None
+        for p in self.panels:
+            on = p.show_job(d, meta, state)
+            t.setTabVisible(t.indexOf(p), on)
+            first = first or (p if on else None)
+        t.setTabVisible(0, uv or first is None)
+        if d != getattr(self, 'shown', None) or not t.isTabVisible(t.currentIndex()):      # another job: what matters most in it
+            order = [p for p in self.panels if t.isTabVisible(t.indexOf(p))]
+            best = next((p for p in reversed(order) if p.title in ('Reaction path', 'NMR', 'Orbitals', 'Vibrations')), None)
+            t.setCurrentIndex(0 if uv else t.indexOf(best or first) if first else 0)
+        self.shown = d
+
+    def free_energies(self, d, meta, state):
+        g = parse_results.job_thermo(d, meta)
+        out = [f"<p>G = {g['G']:.6f} Eh at 25 °C ({g['method']})</p>"] if 'G' in g else []
+        c = meta.get('calc') or {}
+        if state == 'done' and (c.get('redox') or c.get('acid')):
+            j = next((j for j in redox_pka(self.s.jobs_dir) if j['name'] == meta['name']), None)
+            if j:
+                out.append(f"<p><b>pKa {parse_results.pka(*j['g']):.1f}</b> without a reference acid: Tools > Redox potentials and pKa makes it better</p>" if j['kind'] == 'pka' else
+                           f"<p><b>{'E(oxidation)' if j['kind'] == 'ox' else 'E(reduction)'} = {potential(j):+.2f} V</b> against the hydrogen electrode</p>")
+        return out
 
     def experiment_changed(self, nm):
         d = self.selected_job()
@@ -979,22 +1429,37 @@ class MainWindow(QtWidgets.QMainWindow):
         word = word.strip()
         if not word:
             return
-        self.tabs.setCurrentIndex(2)
+        self.tabs.setCurrentWidget(self.manual_page)
         self.man_query.setText(word)
         self.search_manual(word, keyword=True)
 
     # ---- header and launcher ----------------------------------------------------------------------------------
     def update_header(self, dirs=None):
         dirs = runner.jobs(self.s.jobs_dir) if dirs is None else dirs
-        ver = settings_mod.orca_version(self.s.orca_dir)
-        items = [f'ORCA {ver}' if ver else 'ORCA not found', f'{self.s.nprocs} cores, {self.s.maxcore} MB per core',
+        m = self.target()
+        t = m or self.s
+        ver = settings_mod.orca_version(t.orca_dir)
+        items = [(f'{m.name}: ' if m else '') + (f'ORCA {ver}' if ver else 'ORCA from its folder' if t.orca_dir else 'ORCA from its commands' if m and m.setup else 'ORCA not found'), f'{t.nprocs} cores, {t.maxcore} MB per core',
                  f'jobs in {self.s.jobs_dir}']
         states = [runner.status(d)[0] for d in dirs[:30]]
         busy = [f'{states.count(k)} {k}' for k in ('running', 'queued') if k in states]
         if busy:
             items.insert(0, ', '.join(busy))
-        probs = self.s.problems()
-        self.status.set_items(items, (probs[0] + '  (File > Settings)') if probs else '')
+        probs = self.s.problems() if m is None else m.problems()
+        warn = (probs[0] + f'  (File > {"Settings" if m is None else "Machines"})') if probs else ''
+        if self.s.system == 'Windows' and not self.machines:
+            items, warn = items[2:], 'Add the machine that has ORCA in File > Machines'
+        for name, (why, _) in self.offline.items():
+            warn = warn or f'{name}: {why}'
+        self.status.set_items(items, warn)
+
+    def about(self):
+        try:
+            from version import __version__ as v
+        except ImportError:
+            v = ''
+        QtWidgets.QMessageBox.about(self, 'About Manta', f'<h3>Manta {v}</h3>ORCA calculations, from drawing to spectrum.<br><br>'
+                                    'Manta writes the inputs and runs your own copy of ORCA; ORCA itself is not part of it.')
 
     def change_text_size(self, step):
         size = 12 if step == 0 else theme.SIZE + step
@@ -1005,6 +1470,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.man_results.currentItem():
             self.open_manual_hit(self.man_results.currentItem())
         self.make_preview()                                 # editors take the new monospace size
+        self.terminals.set_font()
         self.show_result()                                  # plots take the new size
         self.status.showMessage(f'Text size {size} pt', 2500)
 

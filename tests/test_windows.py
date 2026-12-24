@@ -1,0 +1,162 @@
+"""Manta's window with machines: a job sent from it, signing in to a server, the two file lists, the terminals. Nothing real is reached."""
+import os
+import sys
+import time
+
+import pytest
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+from PyQt6 import QtCore, QtGui, QtTest, QtWidgets                              # noqa: E402
+
+from orcaapp import files_gui, gui, machines, remote, runner, safe, settings, structure, terminal, theme       # noqa: E402
+from orcaapp.machines import Machine                                            # noqa: E402
+from sshserver import PASSWORD, serve                                           # noqa: E402
+from test_machines import BASH, WIN, bash, machine, place                       # noqa: E402,F401
+
+B = QtWidgets.QMessageBox.StandardButton
+
+
+@pytest.fixture
+def app():
+    a = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    if not getattr(a, '_theme_applied', False):              # once per process: setting the whole style sheet again
+        theme.apply(a); a._theme_applied = True              # and again, with windows of earlier tests still about,
+    yield a                                                  # crashed Qt when the five test files ran together
+
+
+def until(f, seconds=30):
+    end = time.time() + seconds
+    while time.time() < end:
+        QtWidgets.QApplication.processEvents()
+        if f():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+@pytest.fixture
+def win(app, tmp_path, monkeypatch):
+    """window(machines) with settings, machines and jobs in the test folder; said collects every question and message."""
+    monkeypatch.setattr(machines, 'CONFIG', str(tmp_path / 'machines.json')); monkeypatch.setattr(machines, 'CONFIG_DIR', str(tmp_path)); monkeypatch.setattr(machines, 'KNOWN_HOSTS', str(tmp_path / 'known'))
+    monkeypatch.setattr(settings.Settings, 'save', lambda self, path='': None); monkeypatch.setattr(machines, 'distros', lambda: ['none']); said = []
+    for n in ('question', 'warning', 'information'):
+        monkeypatch.setattr(QtWidgets.QMessageBox, n, staticmethod(lambda p, title, text, *a: said.append(text) or B.Yes))
+    monkeypatch.setattr(QtWidgets.QMessageBox, 'exec', lambda self: said.append(self.text() + ' ' + self.informativeText()) or B.Yes); made = []
+
+    def make(ms):
+        machines.save(ms); w = gui.MainWindow(settings.Settings(system='Windows', jobs_dir=str(tmp_path / 'here'), ram_mb=16000)); w.timer.stop(); w.said = said; made.append(w); return w
+    yield make
+    for w in made:
+        w.close()
+
+
+def names(pane):
+    return sorted(pane.tree.topLevelItem(i).text(0) for i in range(pane.tree.topLevelItemCount()))
+
+
+def choose(pane, *which):
+    pane.tree.clearSelection()
+    for i in range(pane.tree.topLevelItemCount()):
+        pane.tree.topLevelItem(i).setSelected(pane.tree.topLevelItem(i).text(0) in which)
+
+
+def water(w):
+    s = structure.from_smiles('O', 'water')[0]; structure.build3d(s, n_confs=1); w.set_molecules([s])
+
+
+@bash
+def test_job_from_the_window(win, place):
+    w = win([machine(place)]); water(w); w.job_name.setText('first'); w.submit(run=True)
+    assert until(lambda: w.table.rowCount() == 1 and not w.syncing), w.said
+    d = runner.jobs(w.s.jobs_dir)[0]; assert until(lambda: remote.read(d)), w.said
+
+    def look():
+        w.last_sync.clear(); w.tick(); return runner.status(d)[0] == 'done'
+    assert until(look) and until(lambda: not w.syncing); w.refresh_jobs(); assert 'done' in w.table.item(0, 2).text() and w.table.item(0, 5).text() == 'test' and not w.said
+    w.table.selectRow(0); assert '-1.500000' in w.result_text.toPlainText()
+    w.restart_job(); assert until(lambda: 'first' not in w.syncing) and until(look)       # goes on where it was
+    m = w.machines[0]; m2 = Machine(**{**m.__dict__, 'name': 'renamed'}); remote.rename_machine(w.s.jobs_dir, {'test': 'renamed'}); w.set_machines([m2]); assert w.job_machine(d) == (True, m2)
+    w.set_machines([]); assert w.job_machine(d) == (True, None) and 'not in File' in w.said[-1]
+
+
+def test_no_machine_and_wrong_settings(win):
+    w = win([]); opened = []; w.edit_machines = lambda: opened.append(1); water(w); w.submit(run=True); assert opened and 'Add the machine' in w.status.warn.text()
+    w.set_machines([Machine(name='s', host='h', user='u')]); w.submit(run=True); assert 'ORCA was not found on s' in w.said[-1] and not runner.jobs(w.s.jobs_dir)
+
+
+@bash
+def test_signing_in_files_and_terminal(win, place, tmp_path, monkeypatch):
+    root = tmp_path / 'srv'; home = root / 'home' / 'tester'; (home / 'data' / 'in').mkdir(parents=True); (home / 'data' / 'in' / 'a.inp').write_bytes(b'! HF\n'); (home / 'x.inp').write_bytes(b'! B3LYP\n'); (home / 'bad.bin').write_bytes(b'\0\1')
+    here = tmp_path / 'pc'; (here / 'sub').mkdir(parents=True); (here / 'sub' / 'b.txt').write_bytes(b'b' * 70000); port, stop = serve(BASH, str(root)); answers = ['wrong', PASSWORD]
+    monkeypatch.setattr(QtWidgets.QInputDialog, 'getText', staticmethod(lambda *a, **k: (answers.pop(0), True)))
+    try:
+        w = win([machine(place, kind='ssh', name='server', host='127.0.0.1', port=port, user='tester')]); w.resize(1300, 800); w.show(); w.tabs.setCurrentWidget(w.files); p, q = w.files.here, w.files.there
+        w.files.combo.setCurrentIndex(0); w.files.pick(); assert until(lambda: names(q) == ['bad.bin', 'data', 'x.inp']), (w.said, q.note.text())
+        assert 'SHA256:' in w.said[0] and not answers and q.path == '/home/tester'
+        p.go(str(here)); assert until(lambda: names(p) == ['sub'])
+        choose(p, 'sub'); w.files.copy(p, q.path); assert until(lambda: 'sub' in names(q)) and (home / 'sub' / 'b.txt').read_bytes() == b'b' * 70000
+        choose(q, 'data', 'x.inp'); w.files.copy(q, p.path); assert until(lambda: names(p) == ['data', 'sub', 'x.inp']) and (here / 'data' / 'in' / 'a.inp').read_bytes() == b'! HF\n'
+        n = len(w.said); (here / 'x.inp').write_bytes(b'! newer\n'); choose(p, 'x.inp'); w.files.copy(p, q.path); assert until(lambda: not w.files.stop) and 'Replace' in w.said[n] and (home / 'x.inp').read_bytes() == b'! newer\n'
+        assert not [f for f in list(home.rglob('*')) + list(here.rglob('*')) if 'manta-tmp' in f.name]
+        e = w.files.edit(q, '/home/tester/x.inp', b'! newer\n'); e.edit.setPlainText('! PBE é\n'); e.save(); assert until(lambda: 'Saved' in e.note.text()) and (home / 'x.inp').read_bytes() == '! PBE é\n'.encode()
+        (home / 'x.inp').write_bytes(b'other'); n = len(w.said); e.edit.setPlainText('mine'); e.save(); assert until(lambda: safe.read_text(home / 'x.inp') == 'mine') and 'something else' in w.said[n]; e.close()
+        assert w.files.edit(q, 'b', b'\0\1') is None
+        monkeypatch.setattr(q, 'ask_name', lambda *a: 'y.inp'); q.reload(); until(lambda: 'x.inp' in names(q)); choose(q, 'x.inp'); q.rename(); assert until(lambda: 'y.inp' in names(q))
+        monkeypatch.setattr(w.files, 'live_dirs', lambda side: ['/home/tester/data/in']); choose(q, 'data'); q.delete(); assert 'running' in w.said[-1] and (home / 'data').exists()       # a running job is not deleted
+        monkeypatch.setattr(w.files, 'live_dirs', lambda side: []); choose(q, 'data'); q.delete(); assert until(lambda: not (home / 'data').exists()) and 'for good' in w.said[-1]
+        t = w.terminals.open_machine(w.machines[0]); assert until(lambda: 'fake$' in t.text()); QtTest.QTest.keyClicks(t, 'hello'); assert until(lambda: 'hello' in t.text())
+        t.link.close(); assert until(lambda: t.dead); QtTest.QTest.keyClick(t, QtCore.Qt.Key.Key_Return); assert until(lambda: 'fake$' in t.text() and not t.dead)       # opened again
+        w.terminals.close_tab(0); assert not w.terminals.tabs.count()
+    finally:
+        stop()
+
+
+@pytest.mark.skipif(not WIN, reason='Windows only')
+def test_powershell_tab(win):
+    w = win([]); w.resize(1200, 760); w.show(); w.tabs.setCurrentWidget(w.terminals); t = w.terminals.open_local('PowerShell', ['powershell.exe', '-NoLogo', '-NoProfile']); assert until(lambda: 'PS ' in t.text())
+    QtTest.QTest.keyClicks(t, '"a" + "b" + (6*7)'); QtTest.QTest.keyClick(t, QtCore.Qt.Key.Key_Return); assert until(lambda: 'ab42' in t.text()), t.text()
+    y = next(i for i, l in enumerate(t.screen.display) if l.startswith('ab42')); t.a, t.b = (y, 0), (y, 4); QtTest.QTest.keyClick(t, QtCore.Qt.Key.Key_C, QtCore.Qt.KeyboardModifier.ControlModifier)
+    assert QtWidgets.QApplication.clipboard().text() == 'ab42' and not t.selection()
+    QtWidgets.QApplication.clipboard().setText('"pas" + "ted"'); QtTest.QTest.keyClick(t, QtCore.Qt.Key.Key_V, QtCore.Qt.KeyboardModifier.ControlModifier); QtTest.QTest.keyClick(t, QtCore.Qt.Key.Key_Return); assert until(lambda: '\npasted' in t.text()), t.text()
+    QtTest.QTest.keyClicks(t, '1..200'); QtTest.QTest.keyClick(t, QtCore.Qt.Key.Key_Return); assert until(lambda: '\n200' in t.text()); t.scroll(1, 5); assert '\n200' not in t.text(); t.bottom(); assert '\n200' in t.text()
+    w.resize(900, 600); assert until(lambda: t.screen.columns == t.grid()[0]); t.grab(); QtTest.QTest.keyClicks(t, 'exit'); QtTest.QTest.keyClick(t, QtCore.Qt.Key.Key_Return); assert until(lambda: t.dead)
+
+
+def test_machines_window(app, monkeypatch):
+    from orcaapp.machines_gui import MachinesDialog
+    monkeypatch.setattr(QtWidgets.QMessageBox, 'question', staticmethod(lambda *a: B.Yes)); monkeypatch.setattr(machines, 'distros', lambda: ['Debian']); old = Machine(name='a', host='h', user='u'); d = MachinesDialog([old])
+    d.f['name'].setText('b'); d.f['queue'].setCurrentIndex(1); assert d.form.isRowVisible(d.f['walltime']); d.add(Machine(name='New server')); d.f['name'].setText('b'); d.accept(); assert 'name of its own' in d.note.text()
+
+    def probe(m):
+        m.orca_dir, m.ram_mb, m.queue = '/opt/orca_6_0_1', 64000, 'slurm'; return ['short', 'long']
+    monkeypatch.setattr(machines, 'probe', probe); d.f['name'].setText('c'); d.check(); assert 'address' in d.note.text(); d.f['host'].setText('x'); d.f['user'].setText('y'); d.check(); assert until(lambda: 'Connected' in d.note.text())
+    assert 'ORCA 6.0.1' in d.note.text() and 'short, long' in d.note.text() and d.f['orca_dir'].text() == '/opt/orca_6_0_1'
+    d.add_wsl(); assert not d.form.isRowVisible(d.f['host']) and d.form.isRowVisible(d.f['distro']); d.remove(); d.accept()
+    assert d.result() and [m.name for m in d.items] == ['b', 'c'] and d.renamed == {'a': 'b'} and d.items[1].queue == 'slurm' and old.name == 'a'
+
+
+def test_deleting_here_uses_the_recycle_bin(tmp_path, monkeypatch):
+    seen = []; monkeypatch.setattr(files_gui.QtCore.QFile, 'moveToTrash', staticmethod(lambda p: seen.append(p) or (True, ''))); files_gui.LocalFiles().remove(str(tmp_path / 'a')); assert seen == [str(tmp_path / 'a')]
+
+
+def test_copy_can_be_stopped(tmp_path):
+    (tmp_path / 'a').write_bytes(b'1' * 100); f = files_gui.LocalFiles(); items = [(str(tmp_path / 'a'), f.list(str(tmp_path))[0])]
+    with pytest.raises(files_gui.Cancelled):
+        files_gui.transfer(f, f, items, str(tmp_path), lambda *a: None, lambda: True)
+
+
+def test_mantas_menus_open_the_windows_the_pack_shares(app, tmp_path, monkeypatch):
+    """Start here, Samples and The look of every figure, the same windows the other four programs show."""
+    monkeypatch.setenv('KHEMEIA_SHARED', str(tmp_path / 'shared.json'))
+    import home_window
+    import shared_tools
+
+    class Me:
+        name = 'Manta'
+    d = home_window.HomeWindow(Me(), None)
+    assert 'Manta' in d.windowTitle()
+    assert d.does_projects is False                          # Manta has no projects of its own
+    assert d.progs.topLevelItemCount() == 5                  # all five programs are listed
+    d.open_chosen(); assert 'does not open projects' in d.say.text()
+    for cls in (shared_tools.SamplesDialog, shared_tools.StyleDialog):
+        w = cls(None); assert w.windowTitle()

@@ -3,3 +3,6 @@ rdkit
 numpy
 matplotlib
 pytest
+paramiko
+pyte
+pywinpty; sys_platform == 'win32'
