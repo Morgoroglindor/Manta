@@ -17,8 +17,18 @@ SOLVENTS = {                                                # shown name: (ORCA 
     'chloroform': ('chloroform', 'chcl3'), 'dichloromethane': ('CH2Cl2', 'ch2cl2'), 'THF': ('THF', 'thf'),
     'toluene': ('toluene', 'toluene'), 'hexane': ('hexane', 'hexane'),
 }
-FUNCTIONALS = ('B3LYP', 'PBE0', 'CAM-B3LYP', 'wB97X-D3', 'wB97X', 'M06-2X', 'r2SCAN-3c', 'BP86', 'B2PLYP', 'wB2PLYP',
+FUNCTIONALS = ('B3LYP', 'PBE0', 'CAM-B3LYP', 'wB97X-D3', 'wB97X', 'M062X', 'r2SCAN-3c', 'BP86', 'B2PLYP', 'wB2PLYP',
                'SOS-wPBEPP86', 'PBE0-DH')
+
+#: functionals ORCA has no Becke-Johnson damped D3 parameters for. Asking for D3BJ with one of these does not warn and
+#: carry on: ORCA stops after the SCF with "Non-parameterized functional used for dispersion correction", so the
+#: correction has to become the zero-damped form instead. The Minnesota functionals are the family this applies to.
+NO_D3BJ = ('M062X', 'M06', 'M06L', 'M06-L', 'M052X', 'M05', 'MN15', 'MN15L', 'MN15-L', 'M08HX', 'M11', 'M11L')
+
+#: these are fitted on a dense grid and ORCA warns about it; the manual says the same of the Minnesota family (2.11).
+#: Nothing here acts on it - blockers() turns Run off, which would be wrong for a combination that works - but it is
+#: the list to use if an advisory channel is ever added beside it.
+GRID_SENSITIVE = NO_D3BJ
 DOUBLE_HYBRIDS = ('B2PLYP', 'WB2PLYP', 'SOS-WPBEPP86', 'PBE0-DH', 'DSD-PBEP86', 'DSD-BLYP', 'PWPB95', 'WB97X-2',
                   'B2GP-PLYP', 'RSX-QIDH')
 COMPOSITE = ('R2SCAN-3C', 'B97-3C', 'PBEH-3C', 'HF-3C', 'WB97X-3C')
@@ -191,6 +201,20 @@ def _common(c, maxcore=None, method_lines=(), fun='', nprocs=None):
 RI_KEYWORDS = ('RIJCOSX', 'RIJK', 'RI-JK', 'RIJONX', 'NORI', 'COSX26', 'RI', 'NOCOSX')
 
 
+def dispersion_for(fun, dispersion):
+    """The dispersion keyword that this functional will actually accept.
+
+    D3BJ is the right default for nearly everything, but ORCA has no Becke-Johnson parameters for the Minnesota
+    functionals and stops the job rather than falling back. Zero damping is what it offers instead, and what its own
+    error message asks for, so that is what a request for D3BJ becomes.
+    """
+    if not dispersion:
+        return ''
+    if dispersion.upper() in ('D3BJ', 'D3') and _is(fun, NO_D3BJ):
+        return 'D3ZERO'
+    return dispersion
+
+
 def has_own_dispersion(fun):
     """wB97X-D3, B97-3c, wB97M-V, r2SCAN-3c...: the dispersion is part of the method."""
     f = fun.upper()
@@ -234,7 +258,7 @@ def _dft_line(c, fun, basis, job='', disp=True):
     else:
         kw += [fun, basis]
         if c.dispersion and disp and not has_own_dispersion(fun):
-            kw.append(c.dispersion)
+            kw.append(dispersion_for(fun, c.dispersion))
         kw += _ri_words(c, fun, basis)
     kw += [c.grid, c.scf_solver]
     if c.mult > 1:

@@ -1,6 +1,7 @@
 """Builds orcaapp/data/keywords.json from the Markdown manual: the simple-input (!) keywords and the %blocks with the
 keywords used inside them, as they appear in the manual's example inputs, each with the sections that use it.
-Run again when the manual is updated:  .venv/bin/python tools/build_keywords.py docs/orca7-manual/sections"""
+Run again when the manual is updated:  .venv/bin/python tools/build_keywords.py ../Manuals/orca7-manual/sections
+(or whatever orcaapp/manual.find() reports, since the manual is kept outside the source folder)"""
 import json
 import os
 import re

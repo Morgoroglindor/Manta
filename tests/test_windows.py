@@ -202,3 +202,62 @@ def test_manta_opens_the_start_here_window_like_the_other_programs(app, tmp_path
     assert run(['manta', str(tmp_path / 'given.xyz')]) is False      # a file was given: straight to the molecule
     store['home_on_start'] = 'false'
     assert run(['manta']) is False                                  # turned off: it stays away
+
+
+def test_manta_keeps_a_log_and_catches_what_nobody_caught(app, monkeypatch, tmp_path):
+    """The other four programs log and show an unexpected error; Manta used to write a plain file on one entry point."""
+    import importlib
+    import applog
+    monkeypatch.setattr(applog, 'LOG_DIR', str(tmp_path))
+    monkeypatch.setattr(applog, 'LOG_FILE', str(tmp_path / 'manta.log'))
+    monkeypatch.setattr(applog.log, '_lcv_setup', False, raising=False)
+    for h in list(applog.log.handlers):
+        applog.log.removeHandler(h)
+    applog.setup()
+    assert sys.excepthook is applog._excepthook                     # installed, so nothing vanishes
+    shown = []
+    monkeypatch.setattr(QtWidgets.QMessageBox, 'exec', lambda self: shown.append(self.text()))
+    try:
+        raise ValueError('a made-up failure')
+    except ValueError:
+        applog._excepthook(*sys.exc_info())
+    text = (tmp_path / 'manta.log').read_text(encoding='utf-8')
+    assert 'a made-up failure' in text and 'Traceback' in text      # the traceback is in the file
+    assert shown and 'a made-up failure' in shown[0]                # and the user was told, not left guessing
+    assert 'manta.log' in shown[0]
+    importlib.reload(applog)                                        # leave the real paths behind for other tests
+
+
+def test_manta_keeps_a_recovery_copy_of_unsent_work(win, tmp_path, monkeypatch):
+    """A crash used to lose the hand-edited inputs, which exist nowhere until the job is sent."""
+    import autosave
+    monkeypatch.setattr(autosave, 'folder', lambda: str(tmp_path / 'recovery'))
+    w = win([])
+    assert w.autosave() is False                                    # nothing open: nothing to write
+    mols = structure.from_smiles('O', 'water')
+    structure.build3d(mols[0])                                      # a geometry, as the user would build one
+    w.set_molecules(mols)
+    w.charge.setValue(-1)
+    w.nroots.setValue(7)
+    w.editors[0].setPlainText(w.editors[0].toPlainText() + '\n# my own line\n')
+    assert w.autosave() is True                                     # there is something to lose now
+    assert w.autosave() is False                                    # nothing changed since: no second copy
+    path = w._recovery.path
+    data = autosave.read_session(path)
+    assert data['calc']['charge'] == -1 and data['calc']['nroots'] == 7
+    assert data['mols'][0]['name'] == 'water' and len(data['mols'][0]['xyz']) == 3
+    assert '# my own line' in list(data['edits'].values())[0]
+    assert 'water' in autosave.describe(data) and 'edited by hand' in autosave.describe(data)
+
+    other = win([])                                                 # a fresh window, as after a crash
+    assert autosave.restore(other, data) is True
+    assert other.charge.value() == -1 and other.nroots.value() == 7
+    assert [m.name for m in other.mols] == ['water']
+    assert '# my own line' in other.editors[0].toPlainText()         # the edit came back over the written input
+
+    held = autosave.orphans()                                       # this program still holds its own file
+    assert path not in [p for p, _ in held]
+    for _, k in held:
+        k.unlock()
+    w._recovery.clear()
+    assert not os.path.exists(path)                                 # closed on purpose: the copy is gone

@@ -24,6 +24,7 @@ class Settings:
     mpi_version: str = ''
     extra_libs: list = field(default_factory=list)          # extra LD_LIBRARY_PATH folders (e.g. NVIDIA cuEST)
     kekulex_dir: str = ''                                   # Kekulex source folder, to read .sed drawings
+    manual_dir: str = ''                                    # where the ORCA manual was put ('' = look in the usual places)
     jobs_dir: str = os.path.normpath(os.path.expanduser('~/orca-jobs'))
     nprocs: int = 1
     maxcore: int = 1000                                     # MB per process

@@ -51,13 +51,14 @@ echo       version %APPVER%
 rem ---------------------------------------------------------------- 3. programs
 echo [3/5] Building the programs (this is the slow step) ...
 "%PY%" -m PyInstaller --noconfirm --clean --windowed --onedir --name Manta --icon manta.ico --paths . --paths ..\Kekulex ^
-  --add-data "manta.ico;." --add-data "orcaapp\assets;orcaapp\assets" --add-data "orcaapp\fonts;orcaapp\fonts" --add-data "orcaapp\data;orcaapp\data" --add-data "docs;docs" ^
+  --add-data "manta.ico;." --add-data "orcaapp\assets;orcaapp\assets" --add-data "orcaapp\fonts;orcaapp\fonts" --add-data "orcaapp\data;orcaapp\data" ^
   --hidden-import orcaapp.gui --hidden-import orcaapp.remote --hidden-import orcaapp.terminal --hidden-import version --hidden-import chem --hidden-import model ^
   --hidden-import matplotlib.backends.backend_qtagg --hidden-import PyQt6.QtSvg --collect-all rdkit --collect-all winpty ^
   --hidden-import shared --hidden-import update_all --hidden-import home_window --hidden-import shared_tools ^
-  --hidden-import project --hidden-import project_library --hidden-import project_docx --hidden-import samples ^
+  --hidden-import project --hidden-import scripts --hidden-import project_library --hidden-import project_docx --hidden-import samples ^
+  --hidden-import project_dialog --hidden-import project_host --hidden-import library_dialog ^
   --hidden-import figure_style --hidden-import history --hidden-import si_paper --hidden-import pptx_out ^
-  --hidden-import numberbox ^
+  --hidden-import numberbox --hidden-import applog --hidden-import updates --hidden-import autosave --hidden-import tour --hidden-import tour_steps ^
   --exclude-module pandas --exclude-module scipy --exclude-module tkinter --exclude-module PyQt5 --exclude-module PySide2 --exclude-module PySide6 ^
   --exclude-module IPython --exclude-module ipywidgets --exclude-module notebook --exclude-module pytest ^
   manta_app.py || goto :fail

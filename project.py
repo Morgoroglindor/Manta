@@ -8,6 +8,7 @@ the project keeps their paths, relative to itself when they are on the same driv
 import base64
 import datetime
 import glob
+import hashlib
 import html
 import json
 import os
@@ -22,7 +23,7 @@ PROGRAMS = {'Diakris': 'diakris.py', 'Xpectra': 'spectra_viewer.py', 'Kekulex': 
             'Manta': 'manta_app.py'}
 OTHER = 'Other'
 _BY_EXT = {'Diakris': '.lcd .qgd .cdf .mzml .raw .dx .dks .lcvs', 'Kekulex': '.sed .cdxml .cdx .mol .sdf .sd .smi .smiles .xyz',
-           'Xpectra': '.dsw .bsw .bsk .fbsw .fdsw .jws .spc .spa .jdx .dpt .xrdml .ras .rasx .uxd .brml .xy .xye .sp .asc .wdf .out .spectrum .csv .txt .dat .xlsx .spvs',
+           'Xpectra': '.dsw .bsw .bsk .fbsw .fdsw .jws .spc .spa .jdx .dpt .xrdml .ras .rasx .uxd .brml .xy .xye .sp .asc .wdf .out .spectrum .pdz .csv .txt .dat .xlsx .spvs',
            'Spinora': '.mnova .fid .spn'}
 EXT_PROGRAM = {e: p for p, es in _BY_EXT.items() for e in es.split()}
 # the order of an experimental section
@@ -68,11 +69,12 @@ class Project:
         p = cls(os.path.abspath(path)); p.reload(); return p
 
     def reload(self):
-        with open(self.path, encoding='utf-8') as fh:
-            try:
-                d = json.load(fh)
-            except ValueError as e:
-                raise ValueError('This file is damaged or is not a project') from e
+        with open(self.path, 'rb') as fh:
+            raw = fh.read()
+        try:
+            d = json.loads(raw.decode('utf-8'))
+        except ValueError as e:
+            raise ValueError('This file is damaged or is not a project') from e
         if not isinstance(d, dict) or d.get('format') != FORMAT:
             raise ValueError('This is not a project file')
         if d.get('version', 1) > 1:
@@ -81,23 +83,28 @@ class Project:
             if not isinstance(d.get(k), type(v)):
                 d[k] = v
         d['files'] = [f for f in d['files'] if isinstance(f, dict) and f.get('path')]; d['results'] = [r for r in d['results'] if isinstance(r, dict)]
-        self.data = d; self._stamp = self._mtime()
-
-    def _mtime(self):
-        try:
-            return os.stat(self.path).st_mtime_ns
-        except OSError:
-            return None
+        self.data = d; self._stamp = hashlib.md5(raw).hexdigest()
 
     def changed_on_disk(self):
-        m = self._mtime(); return m is not None and m != self._stamp
+        """Whether the file now holds something other than what this program last read or wrote.
+
+        It compares the bytes, not the time of the last change: two programs that save within the same tick of the
+        file system's clock get the same timestamp, and the second would then overwrite the first without noticing.
+        The file is small and update() is about to read it anyway.
+        """
+        try:
+            with open(self.path, 'rb') as fh:
+                return hashlib.md5(fh.read()).hexdigest() != self._stamp
+        except OSError:
+            return False
 
     def save(self):
         """Written whole beside the file, then put in its place."""
+        raw = json.dumps(self.data, ensure_ascii=False, indent=1).encode('utf-8')
         tmp = self.path + '.tmp'
-        with open(tmp, 'w', encoding='utf-8') as fh:
-            json.dump(self.data, fh, ensure_ascii=False, indent=1)
-        os.replace(tmp, self.path); self._stamp = self._mtime()
+        with open(tmp, 'wb') as fh:
+            fh.write(raw)
+        os.replace(tmp, self.path); self._stamp = hashlib.md5(raw).hexdigest()
 
     def update(self, change):
         """change(data) on the newest version of the file: another program may have written to it meanwhile."""
@@ -158,6 +165,104 @@ class Project:
 
 def png_text(data):
     return base64.b64encode(data).decode('ascii') if data else ''
+
+
+# ------------------------------------------------------------------------------------------------- looking inside a project
+#: what find() looks through, in the order the hits come back
+FIELDS = ('name', 'notes', 'structure', 'files', 'results', 'history')
+
+
+def _hit(text, *parts):
+    """Whether every word of text is somewhere in these parts, which are read as one.
+
+    A result, a file or a line of history is one thing with several fields, so "purity 254" has to find the purity
+    measured at 254 nm even though one word is in the kind and the other in the line. Returns the first part that is
+    worth showing, so the caller has something to put in the table.
+    """
+    words = text.lower().split()
+    if not words:
+        return ''
+    whole = ' '.join(str(p or '') for p in parts).lower()
+    if not all(w in whole for w in words):
+        return ''
+    for part in parts:
+        if str(part or '').strip():
+            return str(part)
+    return ''
+
+
+def find(data, text, fields=FIELDS):
+    """Everywhere in one project that mentions text: [(field, what, detail), ...].
+
+    A project ends up holding a lot that is written once and never looked at again - the note on a file, the line a
+    program left behind, what somebody wrote in the history two months ago. This looks through all of it at once, so
+    the answer to "where did I see that" does not mean opening every tab. The hits say which part they came from, so
+    the window that shows them can take you there.
+
+    Only what is readable as words is searched: a structure by its SMILES and formula, a file by its name and note, a
+    result by its line and detail. Pictures and snapshots are skipped.
+    """
+    text = (text or '').strip()
+    if not text or not isinstance(data, dict):
+        return []
+    out = []
+    if 'name' in fields and _hit(text, data.get('name')):
+        out.append(('name', str(data.get('name')), ''))
+    if 'notes' in fields:
+        for line in str(data.get('notes') or '').splitlines():
+            if _hit(text, line):
+                out.append(('notes', line.strip(), ''))
+    if 'structure' in fields:
+        s = data.get('structure') or {}
+        if isinstance(s, dict):
+            for k in ('smiles', 'formula', 'name', 'inchi'):
+                if _hit(text, s.get(k)):
+                    out.append(('structure', str(s.get(k)), k))
+    if 'files' in fields:
+        for f in data.get('files') or []:
+            if not isinstance(f, dict):
+                continue
+            where = os.path.basename(str(f.get('path') or ''))
+            got = _hit(text, where, f.get('note'), f.get('path'), f.get('program'))
+            if got:
+                out.append(('files', where or got, str(f.get('note') or f.get('program') or '')))
+    if 'results' in fields:
+        for r in data.get('results') or []:
+            if not isinstance(r, dict):
+                continue
+            got = _hit(text, r.get('line'), r.get('detail'), r.get('kind'), r.get('source'), r.get('program'))
+            if got:
+                out.append(('results', str(r.get('line') or got),
+                            ' / '.join(x for x in (r.get('program'), r.get('kind'), r.get('source')) if x)))
+    if 'history' in fields:
+        for row in data.get('history') or []:
+            if not isinstance(row, dict):
+                continue
+            got = _hit(text, row.get('what'), row.get('detail'), row.get('program'))
+            if got:
+                when = ''
+                try:
+                    when = datetime.datetime.fromtimestamp(float(row.get('when'))).strftime('%Y-%m-%d %H:%M')
+                except (TypeError, ValueError):
+                    pass
+                out.append(('history', str(row.get('what') or got),
+                            ' '.join(x for x in (when, str(row.get('program') or '')) if x)))
+    return out
+
+
+def find_in_file(path, text, fields=FIELDS):
+    """The same, for a project on disk that is not open: (its name, the hits).
+
+    The name comes back with the hits because a window listing them wants to say which project each came from, and
+    the name inside the file reads better than the file's own: "Theobromine", not "theobromine.khm". A file that
+    cannot be read as a project is not an error here - a folder of projects may hold anything.
+    """
+    try:
+        p = Project.load(path)
+    except (OSError, ValueError):
+        return '', []
+    name = str(p.data.get('name') or '') or os.path.splitext(os.path.basename(path))[0]
+    return name, find(p.data, text, fields)
 
 
 # ------------------------------------------------------------------------------------------------- which program opens a file

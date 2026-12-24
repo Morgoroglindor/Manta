@@ -74,6 +74,8 @@ class SettingsDialog(QtWidgets.QDialog):
         self.mpi_version = QtWidgets.QLabel(s.mpi_version or '–')
         self.libs = QtWidgets.QLineEdit(';'.join(s.extra_libs))
         self.kekulex = QtWidgets.QLineEdit(s.kekulex_dir)
+        self.manual = QtWidgets.QLineEdit(s.manual_dir)
+        self.manual.setPlaceholderText(manual_mod.find() or 'not found: say where the manual folder is')
         self.jobs = QtWidgets.QLineEdit(s.jobs_dir)
         self.nprocs = _spin(1, os.cpu_count() or 64, s.nprocs)
         self.maxcore = _spin(200, 64000, s.maxcore)
@@ -96,6 +98,7 @@ class SettingsDialog(QtWidgets.QDialog):
         form.addRow('OpenMPI version', self.mpi_version)
         form.addRow('Extra library folders (;)', self.libs)
         form.addRow('Kekulex folder (.sed files)', browse(self.kekulex))
+        form.addRow('ORCA manual folder', browse(self.manual))
         form.addRow('Jobs folder', browse(self.jobs))
         form.addRow('Cores', _row(self.nprocs, QtWidgets.QLabel(f'({settings_mod.physical_cores()} physical, '
                                                                f'{os.cpu_count()} logical)'), None))
@@ -143,6 +146,7 @@ class SettingsDialog(QtWidgets.QDialog):
         self.mpi_version.setText(s.mpi_version or 'not found')
         self.libs.setText(';'.join(s.extra_libs))
         self.kekulex.setText(s.kekulex_dir)
+        self.manual.setText(s.manual_dir)
         self.nprocs.setValue(s.nprocs)
         self.maxcore.setValue(s.maxcore)
         self.check()
@@ -154,6 +158,7 @@ class SettingsDialog(QtWidgets.QDialog):
             system=self.system.currentText(), orca_dir=self.orca_dir.text().strip(),
             mpi_dir=self.mpi_dir.text().strip(), mpi_version=m.group(1) if m else '',
             extra_libs=[p for p in self.libs.text().split(';') if p.strip()], kekulex_dir=self.kekulex.text().strip(),
+            manual_dir=self.manual.text().strip(),
             jobs_dir=self.jobs.text().strip(), nprocs=self.nprocs.value(), maxcore=self.maxcore.value(),
             ram_mb=self.ram)
 
@@ -206,6 +211,17 @@ class SpectrumPlot(FigureCanvasQTAgg):
         self.draw_idle()
 
 
+class _NoRecovery:
+    """Stands in when autosave.py is not there, so the window works without it."""
+    path = None
+
+    def write(self, save):
+        pass
+
+    def clear(self):
+        pass
+
+
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self, s):
         super().__init__()
@@ -217,10 +233,16 @@ class MainWindow(QtWidgets.QMainWindow):
         self.mol = None
         self.steps, self.editors = [], []
         self.preview_stale = True
+        self._autosaved = None
+        try:                                                # the recovery copy of unsent work
+            import autosave
+            self._recovery = autosave.Slot()
+        except ImportError:
+            self._recovery = _NoRecovery()
         self.setWindowTitle(theme.APP_NAME)
         self.setWindowIcon(theme.icon())
         self.resize(1440, 920)
-        self.manual = manual_mod.Manual()
+        self.manual = manual_mod.Manual(manual_mod.find(s.manual_dir) or manual_mod.DEFAULT_DIR)
         self.status = theme.StatusBar()
         self.setStatusBar(self.status)
         tabs = QtWidgets.QTabWidget()
@@ -252,6 +274,9 @@ class MainWindow(QtWidgets.QMainWindow):
         m.addAction('Machines…', self.edit_machines)
         m.addSeparator()
         m.addAction('Start here (projects and programs)…', self.open_home)
+        m.addAction('Project…', self.open_project)
+        m.addAction('Find a project…', self.open_library)
+        m.addAction('Find in projects…', self.find_in_projects)
         m.addAction('Samples: what each one has…', self.open_samples)
         if self.s.system != 'Windows':
             m.addAction('Add Manta to the start menu', self.install_launcher)
@@ -275,9 +300,24 @@ class MainWindow(QtWidgets.QMainWindow):
         t.addAction('Reaction energy…', lambda: Reaction(self).exec())
         t.addAction('Redox potentials and pKa…', lambda: RedoxPka(self).exec())
         t.addAction('Average over conformers…', lambda: Average(self).exec())
+        import shared_tools
+        shared_tools.scripts_menu(self, self.menuBar().addMenu('S&cripts'), 'Manta')
         h = self.menuBar().addMenu('&Help')
         h.addAction('About Manta', self.about)
+        try:                                                # the pack's guided tour, on example files it writes itself
+            import tour
+            tour.add_menu(self, h, 'Manta')
+        except Exception:
+            pass
         h.addAction('Updates of all the programs…', self.all_updates)
+        h.addSeparator()
+        h.addAction('Open the log folder', self.open_log_folder).setStatusTip(
+            'The file to send along when something went wrong')
+        try:                                                # is a newer Manta out: the same notice the other four show
+            import updates
+            self.update_notice = updates.Notice(self, h)     # main() asks; a window on its own never does
+        except Exception:
+            self.update_notice = None
         self.timer = QtCore.QTimer(self, interval=5000, timeout=self.tick)
         self.timer.start()
         self.files.set_machines()
@@ -288,10 +328,28 @@ class MainWindow(QtWidgets.QMainWindow):
     def open_home(self):
         """File: the projects you had open lately, and the other programs of the pack."""
         import home_window
+        import project_host
+        return home_window.show(project_host.Host(self), self, self.open_project)
 
-        class Me:                                            # the home window only wants to know which program it is
-            name = 'Manta'
-        return home_window.show(Me(), self)
+    def open_project(self, path=''):
+        """File: the project (.khm) of one compound or sample - its files, the results of all five programs, the
+        report. Manta adds the calculations it has finished."""
+        import project_dialog
+        import project_host
+        return project_dialog.show(project_host.Host(self), self, path if isinstance(path, str) else '')
+
+    def find_in_projects(self):
+        """File > Find in projects: a word anywhere in a project - notes, files, results, what was done to it."""
+        import shared_tools
+        d = shared_tools.find_dialog(self, self.open_project, 'Manta')
+        d.exec()
+        return d
+
+    def open_library(self):
+        """File: the projects you have, searched by what is in them."""
+        import library_dialog
+        import project_host
+        return library_dialog.show(project_host.Host(self), self, self.open_project)
 
     def open_samples(self):
         """File: one row per project, one column per technique, across the five programs."""
@@ -591,6 +649,67 @@ class MainWindow(QtWidgets.QMainWindow):
     def tick(self):
         self.refresh_jobs()
         self.sync_jobs()
+        self.autosave()
+
+    def autosave(self):
+        """The work not yet written to a job folder into this program's recovery copy (autosave.py), when there is
+        any and it changed. Never in the way: a failure goes to the log. True when a copy was written."""
+        try:
+            import autosave
+        except ImportError:
+            return False
+        if not self.mols:                                   # nothing open: nothing to lose
+            return False
+        try:
+            data = autosave.snapshot(self)
+            keys = (data['preset'], data['calc'], data['mols'], data['edits'])
+            if keys == getattr(self, '_autosaved', None):
+                return False
+            self._recovery.write(lambda p: autosave.write_session(p, data))
+            self._autosaved = keys
+            return True
+        except Exception as e:
+            import applog
+            applog.log.warning('autosave: %s', e, exc_info=True)
+            return False
+
+    def offer_recovery(self):
+        """At the start: work a crashed Manta left. Recover puts it back, Delete drops it, Later asks again next
+        time. True when something was recovered."""
+        import datetime
+
+        import autosave
+        B = QtWidgets.QMessageBox.ButtonRole
+        for path, lock in autosave.orphans():
+            try:
+                data = autosave.read_session(path)
+            except (OSError, ValueError):
+                lock.unlock()
+                continue
+            when = datetime.datetime.fromtimestamp(os.path.getmtime(path)).strftime('%d/%m/%Y %H:%M')
+            box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Icon.Question, 'Manta',
+                                        f'Manta did not close properly. Recover the unsent work of {when}?', parent=self)
+            box.setInformativeText(autosave.describe(data))
+            b_yes = box.addButton('Recover', B.AcceptRole)
+            b_del = box.addButton('Delete it', B.DestructiveRole)
+            b_no = box.addButton('Later', B.RejectRole)
+            box.setDefaultButton(b_yes)
+            box.setEscapeButton(b_no)
+            box.exec()
+            got = box.clickedButton()
+            if got is b_yes:
+                try:
+                    autosave.restore(self, data)
+                except Exception as e:
+                    QtWidgets.QMessageBox.warning(self, 'Manta', f'That work could not be put back: {e}')
+                else:
+                    autosave.remove(path)
+                    lock.unlock()
+                    return True
+            elif got is b_del:
+                autosave.remove(path)
+            lock.unlock()
+        return False
 
     def sync_jobs(self, asked=False):
         """Looks at the machines with jobs that still run. asked: the user pressed Refresh, so a password may be asked for and finished
@@ -640,6 +759,7 @@ class MainWindow(QtWidgets.QMainWindow):
             e.ignore()
             return
         self.timer.stop()
+        self._recovery.clear()                              # closed on purpose: nothing was lost
         if self.tray is not None:
             self.tray.hide()
         self.terminals.close_all()
@@ -653,9 +773,12 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def edit_settings(self):
         d = SettingsDialog(self.s, self)
+        was = self.s.manual_dir
         if d.exec():
             self.s = d.result_settings()
             self.s.save()
+            if self.s.manual_dir != was:                    # the manual was put somewhere else: read it from there
+                self.manual = manual_mod.Manual(manual_mod.find(self.s.manual_dir) or manual_mod.DEFAULT_DIR)
             self.machine_changed()
             self.refresh_jobs()
             self.update_header()
@@ -787,6 +910,52 @@ class MainWindow(QtWidgets.QMainWindow):
             path=self.path.currentData(), scan=self.scan.text().strip(), redox=self.redox.currentData(),
             **{k: cb.isChecked() for k, cb in self.steps_box.items()})
 
+    def set_calc(self, d):
+        """The opposite of calc(): put a saved calculation back into the controls (recovery, and a project)."""
+        if not d:
+            return
+        for key, w in (('charge', self.charge), ('mult', self.mult), ('nprocs', self.nprocs),
+                       ('maxcore', self.maxcore), ('nroots', self.nroots)):
+            if key in d:
+                w.setValue(int(d[key]))
+        if 'solvent' in d:
+            self.solvent.setCurrentText(d['solvent'] or 'gas phase')
+        for key, w in (('opt_functional', self.opt_fun), ('opt_basis', self.opt_basis), ('dispersion', self.disp),
+                       ('td_functional', self.td_fun), ('td_basis', self.td_basis), ('ri', self.ri),
+                       ('aux', self.aux), ('scf_conv', self.scf_conv)):
+            if key in d:
+                w.setCurrentText(str(d[key]))
+        for key, w in (('grid', self.grid), ('opt_conv', self.opt_conv), ('scf_solver', self.scf_solver)):
+            if key in d:                                    # these three have "ORCA's default" first, as an empty value
+                w.setCurrentIndex(max(0, w.findText(str(d[key]))) if d[key] else 0)
+        for key, w in (('smd', self.smd), ('tda', self.tda), ('gpu', self.gpu)):
+            if key in d:
+                w.setChecked(bool(d[key]))
+        for key, cb in self.steps_box.items():
+            if key in d:
+                cb.blockSignals(True)
+                cb.setChecked(bool(d[key]))
+                cb.blockSignals(False)
+        for key, w in (('path', self.path), ('redox', self.redox)):
+            if key in d:
+                w.blockSignals(True)
+                w.setCurrentIndex(max(0, w.findData(d[key])))
+                w.blockSignals(False)
+        for key, w in (('extra_keywords', self.extra), ('scan', self.scan)):
+            if key in d:
+                w.setText(str(d[key]))
+        self.make_preview(keep_edits=False)
+
+    def apply_edits(self, edits):
+        """Put inputs edited by hand back over the ones Manta just wrote (recovery). Names no longer there are
+        dropped, because the options they belonged to are gone."""
+        put = 0
+        for st, e in zip(self.steps, self.editors):
+            if st.name in edits:
+                e.setPlainText(edits[st.name])
+                put += 1
+        return put
+
     def show_rows(self, c):
         self.scan.setVisible(c.path == 'scan')
         self.b_product.setVisible(c.path == 'neb')
@@ -899,11 +1068,13 @@ class MainWindow(QtWidgets.QMainWindow):
             except Exception as e:
                 QtWidgets.QMessageBox.warning(self, 'Could not start', str(e))
                 return
+            self._recovery.clear()                          # it is in the job folder now: nothing left to recover
             msg = f'Started in {d} ({how}). It keeps running if you close this window.'
             if self.s.system == 'WSL':
                 msg += '\n\nManta holds WSL open until the queue is empty. Shutting down Windows or "wsl --shutdown" stops it.'
             QtWidgets.QMessageBox.information(self, 'Job started', msg)
         else:
+            self._recovery.clear()
             QtWidgets.QMessageBox.information(self, 'Job folder written', f'{d}\n\nRun it with: bash {d}/run.sh')
         self.refresh_jobs()
         self.tabs.setCurrentIndex(1)
@@ -1113,6 +1284,15 @@ class MainWindow(QtWidgets.QMainWindow):
     def selected_job(self):
         rows = self.table.selectionModel().selectedRows() if self.table.selectionModel() else []
         return self.table.item(rows[0].row(), 0).data(QtCore.Qt.ItemDataRole.UserRole) if rows else None
+
+    def select_job(self, d):
+        """Pick that job folder in the table (a project opening one of its calculations). True when it is there."""
+        for r in range(self.table.rowCount()):
+            it = self.table.item(r, 0)
+            if it is not None and os.path.normpath(str(it.data(QtCore.Qt.ItemDataRole.UserRole))) == os.path.normpath(d):
+                self.table.selectRow(r)
+                return True
+        return False
 
     def restart_job(self):
         d = self.selected_job()
@@ -1354,8 +1534,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.man_results.setWordWrap(True)
         self.man_info = QtWidgets.QLabel()
         self.man_info.setObjectName('muted')
+        self.man_info.setWordWrap(True)
+        self.man_pick = QtWidgets.QPushButton('Choose the manual folder…')
+        self.man_pick.clicked.connect(self.choose_manual)
+        self.man_pick.setVisible(False)
         ll.addWidget(self.man_query)
         ll.addWidget(self.man_info)
+        ll.addWidget(self.man_pick)
         ll.addWidget(self.man_results, 1)
         self.man_view = QtWidgets.QTextBrowser()
         self.man_view.setOpenExternalLinks(True)
@@ -1371,8 +1556,35 @@ class MainWindow(QtWidgets.QMainWindow):
                 it.setData(QtCore.Qt.ItemDataRole.UserRole, (fn, ''))
                 self.man_results.addItem(it)
         else:
-            self.man_info.setText('The Markdown manual was not found in docs/orca7-manual.')
+            self.man_info.setText(manual_mod.where_to_put_it(self.s.manual_dir))
+            self.man_info.setToolTip('\n'.join(manual_mod.folders(self.s.manual_dir)))
+            self.man_pick.setVisible(True)
         return page
+
+    def choose_manual(self):
+        """The manual tab: say where ORCA's manual is, and read it from there at once."""
+        d = QtWidgets.QFileDialog.getExistingDirectory(self, 'The folder holding the ORCA manual',
+                                                       self.s.manual_dir or os.path.expanduser('~'))
+        if not d:
+            return
+        found = manual_mod.find(d)
+        if not found:
+            QtWidgets.QMessageBox.information(
+                self, 'ORCA manual',
+                f'No Markdown sections of the manual were found in\n{d}\n\nThe folder wanted is the one holding the '
+                '.md files, or the one with a "sections" folder in it.')
+            return
+        self.s.manual_dir = d
+        self.s.save()
+        self.manual = manual_mod.Manual(found)
+        self.man_results.clear()
+        for fn, title in self.manual.titles():
+            it = QtWidgets.QListWidgetItem(title)
+            it.setData(QtCore.Qt.ItemDataRole.UserRole, (fn, ''))
+            self.man_results.addItem(it)
+        self.man_info.setText(f'{len(self.manual.sections)} sections, {len(self.manual.simple_keywords())} '
+                              'keywords indexed. Browse below or search.')
+        self.man_pick.setVisible(False)
 
     def search_manual(self, query=None, keyword=False):
         q = (query if isinstance(query, str) else self.man_query.text()).strip()
@@ -1460,6 +1672,16 @@ class MainWindow(QtWidgets.QMainWindow):
             v = ''
         QtWidgets.QMessageBox.about(self, 'About Manta', f'<h3>Manta {v}</h3>ORCA calculations, from drawing to spectrum.<br><br>'
                                     'Manta writes the inputs and runs your own copy of ORCA; ORCA itself is not part of it.')
+
+    def open_log_folder(self):
+        """Help: the folder holding manta.log, the file to send when reporting a problem."""
+        try:
+            import applog
+        except ImportError:
+            QtWidgets.QMessageBox.information(self, 'Manta', 'This copy of Manta keeps no log file.')
+            return
+        os.makedirs(applog.LOG_DIR, exist_ok=True)
+        QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(applog.LOG_DIR))
 
     def change_text_size(self, step):
         size = 12 if step == 0 else theme.SIZE + step

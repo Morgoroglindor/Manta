@@ -427,3 +427,44 @@ def test_the_smiles_written_down_for_an_xyz_has_its_bond_orders(tmp_path):
     s = structure.load(str(p))[0]
     assert s.smiles() == '[CH]1[CH][CH][CH][CH][CH]1'        # what the distances alone say
     assert s.best_smiles() == 'c1ccccc1'                     # what goes into job.json
+
+
+def test_the_manual_is_looked_for_outside_the_source_folder(tmp_path, monkeypatch):
+    """It is ORCA's document, not ours: Manuals beside the programs, or wherever the setting points."""
+    from orcaapp import manual
+    places = manual.folders()
+    assert any(os.path.join('Manuals', 'orca7-manual', 'sections') in p for p in places)
+    assert places[-1].endswith(os.path.join('docs', 'orca7-manual', 'sections'))   # for anyone who keeps it there
+    mine = tmp_path / 'my-manual' / 'sections'
+    mine.mkdir(parents=True)
+    assert manual.find(str(mine.parent)) != os.path.normpath(str(mine))  # named but empty: look in the next place
+    (mine / '01_First.md').write_text('# First\n\nRIJCOSX is the default.\n', encoding='utf-8')
+    assert manual.find(str(mine.parent)) == os.path.normpath(str(mine))  # the setting wins over everywhere else
+    m = manual.Manual(str(mine))
+    assert m.available() and m.search('RIJCOSX')[0].title == 'First'
+
+
+def test_the_manual_is_not_handed_on_with_the_program(monkeypatch):
+    """It is ORCA's document: the installer must not carry it, and a copy without it must say where to put one."""
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    bat = open(os.path.join(here, 'BUILD_INSTALLER.bat'), encoding='utf-8', errors='replace').read()
+    assert 'orca7-manual' not in bat and 'Manuals' not in bat      # nothing of the manual goes into the build
+    assert '--add-data' in bat                                     # the other data files still do
+
+    from orcaapp import manual
+    said = manual.where_to_put_it()
+    assert 'does not come with' in said and 'Settings' in said
+    for place in manual.folders():
+        assert place in said                                       # it names every folder it looked in
+
+
+def test_the_real_manual_is_where_it_was_moved_to():
+    """The 129 files were moved to Manuals beside the programs; the program must still find them."""
+    from orcaapp import manual
+    found = manual.find()
+    if not found:
+        import pytest
+        pytest.skip('no manual on this machine')
+    assert 'Manuals' in found and len([f for f in os.listdir(found) if f.endswith('.md')]) > 100
+    m = manual.Manual(found)
+    assert m.available() and m.search('RIJCOSX')

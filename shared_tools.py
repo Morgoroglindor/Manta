@@ -18,6 +18,7 @@ import history as hist
 import home_window
 import numberbox
 import project as pj
+import project_library
 import samples as smp
 import shared
 import si_paper
@@ -348,20 +349,59 @@ class HistoryDialog(Base):
     def __init__(self, win, project, me='', after_restore=None):
         super().__init__(win, 'What was done to this project', (860, 520))
         self.project, self.me, self.after = project, me, after_restore
-        self.note('Every program writes here what it added to the project. The lines marked "can be gone back to" keep the '
-                  'whole project as it was then; going back keeps the state now as well, so it can be undone.')
-        self.t = _table(['When', 'Program', 'What', 'Detail', ''])
+        self.note('Every program writes here what it added to the project, and who was logged in at the time. The lines '
+                  'marked "can be gone back to" keep the whole project as it was then; going back keeps the state now '
+                  'as well, so it can be undone.')
+        self.t = _table(['When', 'Who', 'Program', 'What', 'Detail', ''])
         self.v.addWidget(self.t, 1)
         self.say = self.note('')
-        self.finish(('Keep a point to come back to…', self.add_point), ('Go back to the chosen point', self.back))
+        self.signed = self.note('')
+        self.finish(('Keep a point to come back to…', self.add_point), ('Go back to the chosen point', self.back),
+                    ('Sign off…', self.sign_off))
         self.draw()
 
     def draw(self):
         rows = hist.entries(self.project)
-        _fill(self.t, [[hist.when(r), r.get('program', ''), r.get('what', ''), r.get('detail', ''),
-                        'can be gone back to' if r.get('snapshot') is not None else ''] for r in rows])
+        _fill(self.t, [[hist.when(r), r.get('who', ''), r.get('program', ''),
+                        r.get('what', '') + (f" as {r['role']}" if r.get('role') else ''),
+                        r.get('detail', ''),
+                        'can be gone back to' if r.get('snapshot') is not None else
+                        'sign-off' if r.get('kind') == 'signature' else ''] for r in rows])
         self.say.setText(f'{len(rows)} lines, {len(hist.points(self.project))} of them points to come back to.'
                          if rows else 'Nothing has been done to this project yet.')
+        how, last = hist.state(self.project)
+        if last is None:
+            self.signed.setText('Nobody has signed this project off.')
+        else:
+            who = last.get('who', '') + (f" as {last['role']}" if last.get('role') else '')
+            self.signed.setText(f'{how.capitalize()}: {who}, {hist.when(last)}.'
+                                + (' Something in the project has changed since then.'
+                                   if how.startswith('changed') else ''))
+
+    def sign_off(self):
+        """Put a sign-off in the trail: who is signing, in what role, and why.
+
+        It records a review; it is not the electronic signature a regulated lab's rules ask for, and it does not lock
+        the project. The dialog says so, because somebody will one day be asked whether it does.
+        """
+        d = QtWidgets.QDialog(self); d.setWindowTitle('Sign off')
+        v = QtWidgets.QVBoxLayout(d)
+        head = QtWidgets.QLabel(f'Signing as <b>{hist.whoami() or "this account"}</b>, the account logged in on this '
+                                'machine. This writes a line in the trail and keeps a fingerprint of the project as it '
+                                'stands, so a later change shows up. It does not lock the project, asks for no '
+                                'password, and is a record of your review rather than a legal signature.')
+        head.setWordWrap(True); v.addWidget(head)
+        role = QtWidgets.QLineEdit(); role.setPlaceholderText('In what role (analyst, reviewer, supervisor…)')
+        why = QtWidgets.QLineEdit(); why.setPlaceholderText('Why, in a few words (optional)')
+        v.addWidget(role); v.addWidget(why)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok
+                                        | QtWidgets.QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(d.accept); bb.rejected.connect(d.reject); v.addWidget(bb)
+        home_window.dress(d)
+        if d.exec() != QtWidgets.QDialog.DialogCode.Accepted:
+            return
+        hist.sign(self.project, role.text().strip(), why.text().strip(), self.me)
+        self.draw()
 
     def add_point(self):
         text, ok = QtWidgets.QInputDialog.getText(self, 'A point to come back to', 'What is this point?')
@@ -383,6 +423,194 @@ class HistoryDialog(Base):
         self.draw()
         if self.after:
             self.after()
+
+
+# -------------------------------------------------------------------------------------------- 25. find in a project
+WHERE = {'name': 'Name', 'notes': 'Notes', 'structure': 'Structure', 'files': 'File',
+         'results': 'Result', 'history': 'History'}
+
+
+class FindDialog(Base):
+    """Find a word anywhere in this project - and, when asked, in every project in the library.
+
+    A project collects a great deal that is written once: the note on a file, the line a program left behind, what
+    somebody wrote in the history months ago. Without this, answering "where did I see that" means opening every tab
+    of every project. The open project is searched as you type; the library only when asked, because that reads every
+    .khm on the disk.
+    """
+
+    def __init__(self, win, project=None, folders=(), open_project=None, me=''):
+        super().__init__(win, 'Find in projects', (900, 560))
+        self.project, self.folders, self.open_project, self.me = project, list(folders), open_project, me
+        here = self._name_of(project) if project is not None else ''
+        self.note('Type a word or a number. Every word has to be there, in any order: "purity 254" finds a line that '
+                  'has both.' + (f' The project last worked on, {here}, is searched as you type.' if here else
+                                 ' No project has been opened yet, so this looks through the library.'))
+        self.box = QtWidgets.QLineEdit(); self.box.setPlaceholderText('What to look for')
+        self.box.textChanged.connect(self._later)
+        self.everywhere = QtWidgets.QCheckBox('In every project in the library')
+        self.everywhere.setToolTip('Reads every project file below the library folders, so it takes a moment')
+        self.everywhere.stateChanged.connect(self.look)
+        self.v.addWidget(_row(self.box, self.everywhere))
+        self.t = _table(['Project', 'Where', 'What', 'Detail'])
+        self.t.cellDoubleClicked.connect(self._open_row)
+        self.v.addWidget(self.t, 1)
+        self.say = self.note('')
+        self.hits = []
+        if project is None:                                  # otherwise the box would have nothing at all to look in
+            self.everywhere.setChecked(True)
+        self._timer = QtCore.QTimer(self); self._timer.setSingleShot(True); self._timer.timeout.connect(self.look)
+        self.finish(('Open the project of the chosen line', self._open_chosen))
+        self.box.setFocus()
+
+    def _later(self):
+        self._timer.start(250)                               # typing should not read the disk on every letter
+
+    def _name_of(self, project):
+        return (project.data.get('name') or os.path.basename(getattr(project, 'path', '') or '') or 'This project')
+
+    def look(self):
+        text = self.box.text().strip()
+        self.hits = []
+        if not text:
+            _fill(self.t, []); self.say.setText(''); return
+        if self.project is not None:
+            here = self._name_of(self.project)
+            self.hits += [(getattr(self.project, 'path', ''), here) + h for h in pj.find(self.project.data, text)]
+        read = 0
+        if self.everywhere.isChecked() and self.folders:
+            QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
+            try:
+                mine = os.path.normcase(os.path.abspath(getattr(self.project, 'path', '') or ''))
+                for path in project_library.walk(self.folders):
+                    if path is None:                         # walk() pauses between folders so a window can breathe
+                        QtWidgets.QApplication.processEvents(); continue
+                    if os.path.normcase(os.path.abspath(path)) == mine:
+                        continue
+                    read += 1
+                    name, got = pj.find_in_file(path, text)
+                    if got:
+                        self.hits += [(path, name) + h for h in got]
+            finally:
+                QtWidgets.QApplication.restoreOverrideCursor()
+        _fill(self.t, [[name, WHERE.get(field, field), what, detail]
+                       for _path, name, field, what, detail in self.hits])
+        if self.hits:
+            self.say.setText(f'{len(self.hits)} in {len({h[0] for h in self.hits})} project(s)'
+                             + (f', having read {read} more' if read else '')
+                             + '. Double-click a line to open its project.')
+        else:
+            self.say.setText(f'Nothing matches "{text}"' + (f' in {read} other project(s) either' if read else '')
+                             + '.')
+
+    def _open_chosen(self):
+        self._open_row(self.t.currentRow(), 0)
+
+    def _open_row(self, row, _col=0):
+        if not (0 <= row < len(self.hits)) or not self.open_project:
+            return
+        path = self.hits[row][0]
+        if path and os.path.exists(path):
+            self.accept(); self.open_project(path)
+
+
+def last_project():
+    """The project last opened in any of the programs, or None. They all remember it in the same place."""
+    import project_dialog as pdlg
+
+    last = str(pdlg.shared().value('last', '') or '')
+    if last and os.path.exists(last):
+        try:
+            return pj.Project.load(last)
+        except (OSError, ValueError):
+            return None
+    return None
+
+
+def find_dialog(win, open_project=None, me=''):
+    """File > Find in projects, the same in every program: the project last worked on, and the library when asked."""
+    import library_dialog
+
+    d = FindDialog(win, last_project(), library_dialog.folders(),
+                   open_project or getattr(win, 'open_project', None), me)
+    return d
+
+
+# -------------------------------------------------------------------------------------------- 26. your own scripts
+def scripts_menu(win, menu, program=''):
+    """Fill a Scripts menu and keep it current: one entry per .py file in the program's scripts folder.
+
+    The list is read again every time the menu is opened, so a script written while the program is running is there
+    without starting it again.
+    """
+    def fill():
+        import scripts
+        menu.clear()
+        got = scripts.found(program)
+        for path, name in got:
+            a = menu.addAction(name)
+            a.setToolTip(path)
+            a.triggered.connect(lambda _=False, p=path: run_script(win, p, program))
+        if not got:
+            a = menu.addAction('No scripts yet')
+            a.setEnabled(False)
+        menu.addSeparator()
+        a = menu.addAction('Open the scripts folder…')
+        a.triggered.connect(lambda: _open_folder(win, program))
+        a = menu.addAction('What a script can do…')
+        a.triggered.connect(lambda: _scripts_help(win, program))
+
+    menu.setToolTipsVisible(True)
+    menu.aboutToShow.connect(fill)
+    fill()
+    return menu
+
+
+def _open_folder(win, program=''):
+    import scripts
+    d = scripts.make_folder(program)                         # made now, with one example in it the first time
+    QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(d))
+
+
+def _scripts_help(win, program=''):
+    import scripts
+    QtWidgets.QMessageBox.information(
+        win, 'Scripts',
+        'A script is an ordinary Python file in\n\n    ' + scripts.folder(program) + '\n\n'
+        'Its first line of docstring is the name you see in this menu. While it runs it is given:\n\n'
+        '    win        this window, with everything on it\n'
+        '    program    the name of this program\n'
+        "    project    the project last opened, or None\n"
+        "    say        say('...') shows a line\n"
+        '    folder     the scripts folder itself\n\n'
+        'Scripts run inside the program, so one can do anything the program can. They are yours: nothing is '
+        'downloaded, and a project cannot carry one.')
+
+
+def run_script(win, path, program=''):
+    """Run one of your scripts and show whatever it says - or, if it goes wrong, where it went wrong."""
+    import scripts
+
+    said = []
+    names = scripts.api(win, program, last_project(), said.append)
+    QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
+    try:
+        ok, why = scripts.run(path, names)
+    finally:
+        QtWidgets.QApplication.restoreOverrideCursor()
+    name = os.path.basename(path)
+    if not ok:
+        import logging
+        logging.getLogger(__name__).error('the script %s failed:\n%s', path, why)
+        box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Icon.Warning, 'Scripts', f'{name} stopped part of the way.',
+                                    QtWidgets.QMessageBox.StandardButton.Close, win)
+        box.setDetailedText(why)
+        box.exec()
+    elif said:
+        QtWidgets.QMessageBox.information(win, name, '\n'.join(str(s) for s in said))
+    elif win is not None and hasattr(win, 'statusBar'):
+        win.statusBar().showMessage(f'{name} finished.', 5000)
+    return ok
 
 
 # -------------------------------------------------------------------------------------------- 24. the paper's SI

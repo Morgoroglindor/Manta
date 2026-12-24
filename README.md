@@ -48,7 +48,12 @@ anything and save; it is kept in `~/.config/manta/settings.json` (File > Setting
 4. **Jobs and results**: state of every job, energies, imaginary modes, excited states, the broadened spectrum (and the
    ESD band), and the error against an experimental λmax you type in.
 
-5. **ORCA manual**: the ORCA 7.0 manual as Markdown (`docs/orca7-manual`), searchable. In any input editor, F1 or
+5. **ORCA manual**: ORCA's manual as Markdown, searchable — but Manta does not come with it and the installer does
+   not carry it. It is ORCA's own document, so it is not ours to hand on: download it with your copy of ORCA, keep it
+   as Markdown sections, and say where it is (the button on the manual tab, or the *ORCA manual folder* setting).
+   `Manuals\orca7-manual` beside the programs is looked in as well, so one copy serves every checkout;
+   `orcaapp/manual.py` lists the places it looks in, best first, and `where_to_put_it()` is what a copy without one
+   says. Without the manual the tab asks for it and keyword completion falls back to `orcaapp/data/keywords.json`. In any input editor, F1 or
    right-click looks the word under the cursor up; Ctrl+Space completes keywords (simple keywords on a `!` line, block
    names after `%`, a block's own keywords inside it), from the manual's example inputs (`orcaapp/data/keywords.json`,
    rebuilt with `tools/build_keywords.py`).
@@ -78,6 +83,25 @@ keywords typed again under *Extra keywords*, NoRI with DLPNO, the GPU with only 
 than 80 % of the RAM (ORCA goes past `%maxcore`). Some are prevented when the inputs are written: functionals with their own dispersion
 (wB97X-D3, B97-3c, wB97M-V...) never get a second one, double hybrids always get a /C basis, and the GPU is used only in
 steps whose functional it handles correctly.
+
+## Audit trail and sign-off
+
+Every line of a project's history says who was logged in when it was written. Sign off (in the project's history)
+records who reviewed the project, in what role and why, and keeps a fingerprint of everything but the history, so a
+later change shows as "changed since it was signed". It asks for no password and does not lock the project: it is the
+laboratory record of a review, not the electronic signature 21 CFR Part 11 or Annex 11 ask for.
+
+## Scripts of your own
+
+The Scripts menu runs short Python files kept in `%APPDATA%\Manta\scripts` (Scripts > Open the scripts folder makes
+it, with one example in it). The first line of a file's docstring is its name in the menu, and while it runs it is
+given `win` (this window), `program`, `project` (the project last opened, or None), `say` and `folder`. A script that
+goes wrong shows its traceback instead of taking the program down. Nothing is downloaded: the files are yours.
+
+## Find in projects
+
+File > Find in projects looks for a word anywhere in a project - its notes, its files, the results any of the five
+programs left, what was done to it - in the one last opened, and in every project of the library when asked.
 
 ## Manual viewer
 

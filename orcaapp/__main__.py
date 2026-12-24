@@ -4,12 +4,19 @@ import sys
 
 from PyQt6 import QtCore, QtWidgets
 
+try:                                    # the pack's log file and crash handler; Manta still runs without it
+    import applog
+except ImportError:
+    applog = None
+
 from . import settings as settings_mod, structure, theme
 from .gui import MainWindow
 
 
 def main(show=None):
     """show(window): how the window is shown, when a loading window is in front of it."""
+    if applog is not None:
+        applog.setup()
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
     app.setApplicationName(theme.APP_NAME)
     app.setDesktopFileName('manta')
@@ -28,6 +35,16 @@ def main(show=None):
     show(w) if show else w.show()
     if sys.platform == 'win32' and not w.machines:
         w.find_machines()
+    if w.update_notice is not None:
+        QtCore.QTimer.singleShot(4000, w.update_notice.check)    # once a day, quiet when offline
+
+    def recover():                       # work a crashed Manta left: before anything is opened over it
+        try:
+            w.offer_recovery()
+        except Exception:
+            if applog is not None:
+                applog.log.warning('recovery', exc_info=True)
+    QtCore.QTimer.singleShot(0, recover)
     if len(sys.argv) > 1 and not sys.argv[1].startswith('-'):
         try:
             w.set_molecules(structure.load(sys.argv[1], s.kekulex_dir))
