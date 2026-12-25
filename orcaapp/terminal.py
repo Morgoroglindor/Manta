@@ -121,15 +121,19 @@ class Terminal(QtWidgets.QWidget):
         self.started = True; cols, rows = self.grid(); self.screen.resize(rows, cols); self.feed('Connecting…\r\n' if conn else '')
 
         def opened(link):
-            self.link = link; self.screen.reset(); link.size(*self.grid())
-            if self.first:
-                link.write(self.first)
+            self.link = link; self.screen.reset()
+            try:
+                link.size(*self.grid())
+                if self.first:
+                    link.write(self.first)
+            except Exception:                               # a program that ended the moment it started
+                pass
 
             def read():
                 try:
                     while True:
                         self.got.emit(link.read())
-                except (EOFError, OSError, RuntimeError):
+                except Exception:                           # whatever the console, the pty or the connection raises
                     try:
                         self.ended.emit('')
                     except RuntimeError:
@@ -151,7 +155,7 @@ class Terminal(QtWidgets.QWidget):
         if self.link:
             try:
                 self.link.write(text)
-            except (OSError, EOFError):
+            except Exception:                               # the program behind may have ended a moment ago
                 pass
 
     def close_link(self):
@@ -182,7 +186,12 @@ class Terminal(QtWidgets.QWidget):
             if self.link:
                 try:
                     self.link.size(cols, rows)
-                except (OSError, EOFError):
+                except Exception:
+                    # Telling a console that has just closed about its new size raises, and each kind of console
+                    # raises its own sort of error: Windows' own gives WinptyError, an SSH channel a paramiko one,
+                    # and neither is an OSError. This runs from a timer, so anything let through here leaves a Qt
+                    # slot: Manta's crash handler then put an error on the screen for something the person could do
+                    # nothing about, and where no handler is installed, as in the tests, Qt ends the program.
                     pass
         self.update()
 

@@ -261,3 +261,27 @@ def test_manta_keeps_a_recovery_copy_of_unsent_work(win, tmp_path, monkeypatch):
         k.unlock()
     w._recovery.clear()
     assert not os.path.exists(path)                                 # closed on purpose: the copy is gone
+
+
+def test_a_console_that_closed_mid_resize_does_not_end_manta(app):
+    """Resizing the window while the shell behind a terminal ends: the error that raises must not leave the slot.
+
+    The program behind a terminal goes on living in the widget's eyes until the reader thread's end reaches the
+    main thread, and in that gap a resize still tells the console its new size. Windows' own console raises
+    WinptyError there and an SSH channel raises a paramiko error, neither of which is an OSError, so both used to
+    travel out of the resize timer's slot. Manta's own crash handler caught that and showed the person an error
+    about an invalid handle, for something they could do nothing about; here, where no handler is installed, Qt
+    ended the whole test run instead, with no message of any kind.
+    """
+    class Gone:
+        def size(self, cols, rows):
+            raise RuntimeError('invalid handle')             # as pywinpty and paramiko both do, in their own words
+
+        def write(self, text):
+            raise RuntimeError('invalid handle')
+
+    t = terminal.Terminal(lambda cols, rows: Gone())
+    t.resize(600, 400); t.link = Gone(); t.screen.resize(5, 20)
+    t.resized()                                              # used to raise, and Qt turned that into a dead program
+    t.send('whatever')
+    assert t.screen.columns == t.grid()[0]                   # the screen still followed the window
