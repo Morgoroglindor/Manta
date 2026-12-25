@@ -7,6 +7,7 @@ import json
 import os
 import posixpath
 import re
+import secrets
 import shutil
 import signal
 import subprocess
@@ -239,11 +240,27 @@ def clean_scratch(d):
     return freed
 
 
+def new_unit(name):
+    """A systemd unit name for a run of this job, different for every run.
+
+    Whole seconds are not enough. Restarting a job takes well under a second, so a second start in the same
+    second produced the same name as the one before it: systemd would be asked for a unit that already exists,
+    and nothing could tell the new run from the old one - the program read the finished run's state and called
+    the new run dead.
+
+    Milliseconds alone would do for a person restarting a job, but two Mantas can start one within the same
+    millisecond, so there is a random tail as well. It is six bytes rather than the two tried first: with two the
+    test that draws two hundred names in a tight loop found a collision about one run in three, which is what the
+    birthday bound says for 65536 values and is far too little margin for a name a run is identified by.
+    """
+    return f'manta-{safe_name(name)}-{int(time.time() * 1000)}{secrets.token_hex(6)}'
+
+
 def start(d):
     """Starts run.sh in the background; returns how ('systemd' or 'setsid')."""
     meta = read_meta(d)
     if _systemd_user():
-        unit = 'manta-' + safe_name(meta['name']) + '-' + str(int(time.time()))
+        unit = new_unit(meta['name'])
         subprocess.run(['systemd-run', '--user', '--quiet', f'--unit={unit}', f'--working-directory={d}',
                         *memory_cap(settings_mod.ram_mb()),
                         'bash', os.path.join(d, 'run.sh')], check=True, capture_output=True)

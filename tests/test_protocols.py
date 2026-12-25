@@ -44,3 +44,36 @@ def test_the_input_line_for_b3lyp_is_unchanged():
 def test_m062x_does_not_turn_the_run_button_off():
     """The substitution is the fix; listing it as a blocker would stop a calculation that now works."""
     assert P.blockers(P.Calc(opt_functional='M062X', opt_basis='def2-SVP')) == []
+
+
+# ------------------------------------------------------- the name a run is known by has to differ between runs
+def test_two_runs_of_one_job_get_different_names():
+    """Found on Linux: a restart inside the same second reused the name, and the new run read as the old one.
+
+    Twenty thousand in a tight loop is far more than anyone will start, and that is the point: it leaves no doubt
+    about the margin. A first attempt with a two-byte tail failed this about one run in three.
+    """
+    from orcaapp import runner
+    names = {runner.new_unit('It is a job') for _ in range(20000)}
+    assert len(names) == 20000, 'two starts in quick succession must not share a unit name'
+
+
+def test_the_name_says_which_job_it_belongs_to():
+    from orcaapp import runner
+    u = runner.new_unit('It is a job')
+    assert u.startswith('manta-') and runner.safe_name('It is a job') in u
+
+
+def test_the_name_is_usable_as_a_systemd_unit():
+    import re
+    from orcaapp import runner
+    assert re.fullmatch(r'[A-Za-z0-9_.\-]+', runner.new_unit('a/b c:d*e'))
+
+
+def test_later_runs_sort_after_earlier_ones():
+    """The time is still in there, so the names of one job still read in the order they ran."""
+    import time
+    from orcaapp import runner
+    first = runner.new_unit('job')
+    time.sleep(0.01)
+    assert runner.new_unit('job') > first

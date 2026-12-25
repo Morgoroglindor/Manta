@@ -198,7 +198,7 @@ def _start(d, m):
     if r is None:
         upload(d, m); r = read(d)
     meta, c = runner.read_meta(d), machines.connect(m)
-    unit = f"manta-{runner.safe_name(meta['name'])}-{int(time.time())}"
+    unit = runner.new_unit(meta['name'])
     cap = ' '.join(shlex.quote(x) for x in runner.memory_cap(m.ram_mb))
     head = ALIVE + f'cd {shlex.quote(r["dir"])} || exit 1\n{_look(r)}\n[ "$l" = 0 ] && mine "$(cat run.pid 2>/dev/null)" && l=1\n[ "$l" = 0 ] || exit 9\n[ -e status.log ] && mv status.log status.$(date +%s).log\n'
     if m.queue == 'slurm':
