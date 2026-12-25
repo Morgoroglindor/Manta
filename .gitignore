@@ -8,3 +8,5 @@ installer_output/
 
 # the ORCA manual is ORCA's own document and lives in Manuals beside the programs, never in here
 docs/
+# the build writes a spec at the root; the ones under packaging/ are written by hand and belong here
+!packaging/linux/*.spec

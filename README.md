@@ -198,3 +198,24 @@ drawn double bond held E or Z by a constraint) and the lowest one goes to the DF
 ```bash
 cd ~/orca-app && .venv/bin/python -m pytest -q tests
 ```
+
+## Linux
+
+There is a Linux build of Manta, made on GitHub's Linux machines rather than locally: PyInstaller cannot
+cross-compile, so a Linux program has to be built on Linux. **Actions > "Linux build" > Run workflow** produces
+two things, both under the run's Artifacts (and attached to the release when the run came from a version tag):
+
+| File | What it is |
+|---|---|
+| `Manta_<version>_Linux_x86_64.AppImage` | One file. `chmod +x` it and run it; nothing is installed. |
+| `Manta_<version>_Linux_x86_64.tar.gz` | Unpack and run `./INSTALL.sh` for a menu entry and an icon. Everything goes under `~/.local`, so no administrator rights; `./INSTALL.sh --remove` takes it out again. |
+
+It is built on Ubuntu 22.04 deliberately: a program built against an older glibc runs on newer distributions but
+not the other way round, so this is what makes the file work on more than the machine that built it. An AppImage
+needs FUSE on the computer that runs it; where that is missing, `--appimage-extract-and-run` works without it.
+
+The terminal and the SSH side already work on Linux without `pywinpty`, which is a Windows-only requirement:
+`orcaapp/terminal.py` opens a POSIX pty instead, and `alive()` asks systemd rather than the Windows process API.
+
+Which modules go into the build is read from the project folder (`packaging/linux/Manta.spec`), not kept as a
+list by hand.

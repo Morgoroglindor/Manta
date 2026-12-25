@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Manta
+GenericName=Prepare, run and read ORCA calculations
+Comment=Prepare, run and read ORCA calculations
+Exec=manta %F
+Icon=manta
+Terminal=false
+Categories=Science;Chemistry;Education;
+StartupWMClass=Manta
