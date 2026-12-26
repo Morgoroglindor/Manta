@@ -62,6 +62,77 @@ def _wrap(text):
     return lab
 
 
+def _shrinkable(widget, letters=7):
+    """Lets every drop-down list inside widget be narrower than its longest entry.
+
+    A QComboBox will not, by default, be narrower than the longest thing in its list, and the rows of the
+    calculation options put two of them side by side: with the basis sets and methods spelled out in full
+    those rows alone came to 611 pixels, and the window would not go below 2053 on any screen. Now a list
+    shows what fits and the full entry when it is opened, and on hover says its whole choice when that was
+    cut short, above whatever explanation the list already gave.
+    """
+    for c in widget.findChildren(QtWidgets.QComboBox):
+        c.setSizeAdjustPolicy(QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        c.setMinimumContentsLength(letters)
+        c.view().setTextElideMode(QtCore.Qt.TextElideMode.ElideNone)
+        c.installEventFilter(_FULL_CHOICE)
+
+
+def _cut_short(c):
+    """Whether a drop-down is too narrow to show the whole of what is chosen in it."""
+    opt = QtWidgets.QStyleOptionComboBox()
+    c.initStyleOption(opt)
+    room = c.style().subControlRect(QtWidgets.QStyle.ComplexControl.CC_ComboBox, opt,
+                                    QtWidgets.QStyle.SubControl.SC_ComboBoxEditField, c).width()
+    return c.fontMetrics().horizontalAdvance(c.currentText()) > room
+
+
+def full_choice_tip(c):
+    """What hovering over a drop-down shows: its own explanation, and the whole choice first when that was cut.
+
+    Asked at the moment of hovering, so a preset that changes the choice without a signal is still told right,
+    and a list's own tooltip is never written over.
+    """
+    own = c.toolTip()
+    text = c.currentText()
+    if text and _cut_short(c):
+        return text + ('\n\n' + own if own else '')
+    return own
+
+
+class _FullChoice(QtCore.QObject):
+    def eventFilter(self, obj, e):
+        if e.type() == QtCore.QEvent.Type.ToolTip and isinstance(obj, QtWidgets.QComboBox):
+            tip = full_choice_tip(obj)
+            if tip:
+                QtWidgets.QToolTip.showText(e.globalPos(), tip, obj)
+            else:
+                QtWidgets.QToolTip.hideText()
+            return True
+        return False
+
+
+_FULL_CHOICE = _FullChoice()
+
+
+def _scrolled(widget, least=300):
+    """widget in a scroll area: a column that cannot be squeezed scrolls instead of making the window wider.
+
+    The calculation page set its three columns side by side at their full width, so the window could not be
+    narrower than all three together: 2053 pixels, when a 2560 x 1600 screen at 150 % leaves 1707 and a
+    1366 x 768 laptop leaves 1366. Past what fits, the parts of the window that did not fit were simply lost
+    off the edge of the screen.
+    """
+    area = QtWidgets.QScrollArea()
+    area.setWidgetResizable(True)                            # as large as the room, when there is room
+    area.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+    area.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+    area.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+    area.setWidget(widget)
+    area.setMinimumWidth(min(least, widget.minimumSizeHint().width() + 20))
+    return area
+
+
 class SettingsDialog(QtWidgets.QDialog):
     """Where ORCA and MPI are, the system, cores and memory. Opens by itself on the first run."""
 
@@ -243,7 +314,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self._recovery = _NoRecovery()
         self.setWindowTitle(theme.APP_NAME)
         self.setWindowIcon(theme.icon())
-        self.resize(1440, 920)
+        self.resize(1440, 920)                              # a first guess: fit_screen() decides once the pages exist
         self.manual = manual_mod.Manual(manual_mod.find(s.manual_dir) or manual_mod.DEFAULT_DIR)
         self.status = theme.StatusBar()
         self.setStatusBar(self.status)
@@ -260,6 +331,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.manual_page = self._manual_page()
         tabs.addTab(self.manual_page, 'ORCA manual')
         self.tabs = tabs
+        self.fit_screen()
         central = QtWidgets.QWidget()
         cl = QtWidgets.QVBoxLayout(central)
         cl.setContentsMargins(0, 0, 0, 0)
@@ -382,7 +454,8 @@ class MainWindow(QtWidgets.QMainWindow):
         # structure
         left = QtWidgets.QGroupBox('Structure')
         lay = QtWidgets.QVBoxLayout(left)
-        open_b = QtWidgets.QPushButton('Open Kekulex drawing, MOL/SDF, SMILES or XYZ…')
+        open_b = QtWidgets.QPushButton('Open a structure…')
+        open_b.setToolTip('A Kekulex drawing, MOL or SDF, a SMILES or an XYZ file')
         open_b.clicked.connect(self.open_file)
         self.smiles_in = QtWidgets.QLineEdit()
         self.smiles_in.setPlaceholderText('or paste a SMILES and press Enter')
@@ -392,7 +465,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.info = _wrap('Open a structure to start.')
         self.charge = _spin(-10, 10, 0)
         self.mult = _spin(1, 9, 1)
-        self.minimise = QtWidgets.QCheckBox('Minimise with MMFF94 (UFF when needed)')
+        self.minimise = QtWidgets.QCheckBox('Minimise with MMFF94')
+        self.minimise.setToolTip('UFF instead when MMFF94 has no parameters for the molecule')
         self.minimise.setChecked(True)
         self.nconfs = _spin(1, 500, 20)
         build = QtWidgets.QPushButton('Build 3D structure')
@@ -417,15 +491,20 @@ class MainWindow(QtWidgets.QMainWindow):
         # calculation options
         mid = QtWidgets.QGroupBox('Calculation')
         form = QtWidgets.QFormLayout(mid)
+        form.setRowWrapPolicy(QtWidgets.QFormLayout.RowWrapPolicy.WrapLongRows)   # narrow: the fields go under the label
         self.preset = _combo(list(protocols.PRESETS))
         self.preset.currentIndexChanged.connect(self.apply_preset)
         self.preset_text = _wrap('')
         self.solvent = _combo(['gas phase'] + list(protocols.SOLVENTS), 'water')
         self.smd = QtWidgets.QCheckBox('SMD (else plain CPCM)')
         self.steps_box = {k: QtWidgets.QCheckBox(t) for k, t in (
-            ('conformers', 'Conformer search (GOAT)'), ('xtb_preopt', 'xTB pre-optimisation'), ('optimise', 'DFT optimisation'), ('freq', 'Frequencies'), ('raman', 'Raman intensities'),
-            ('nmr', 'NMR shieldings'), ('orbitals', 'Orbitals and density (3D)'), ('irc', 'Path down from the TS (IRC)'), ('acid', 'Base as well (pKa)'),
+            ('conformers', 'Conformers (GOAT)'), ('xtb_preopt', 'xTB pre-optimisation'), ('optimise', 'DFT optimisation'), ('freq', 'Frequencies'), ('raman', 'Raman intensities'),
+            ('nmr', 'NMR shieldings'), ('orbitals', 'Orbitals and density'), ('irc', 'IRC from the TS'), ('acid', 'Base as well (pKa)'),
             ('tddft', 'TDDFT excited states'), ('esd', 'Vibronic band (ESD)'), ('steom', 'DLPNO-STEOM-CCSD'))}
+        for key, tip in (('conformers', 'Conformer search with GOAT (xTB), before the DFT steps'),
+                         ('orbitals', 'Orbitals and the electron density, as 3D cubes to look at'),
+                         ('irc', 'The path down from the transition state to both sides (IRC)')):
+            self.steps_box[key].setToolTip(tip)           # the long names made both columns of boxes 239 pixels wide
         grid = QtWidgets.QGridLayout()
         for k, (key, cb) in enumerate(self.steps_box.items()):
             grid.addWidget(cb, k // 2, k % 2)
@@ -463,6 +542,7 @@ class MainWindow(QtWidgets.QMainWindow):
         approx = QtWidgets.QGroupBox('Approximations')
         approx.setObjectName('sub')
         af = QtWidgets.QFormLayout()
+        af.setRowWrapPolicy(QtWidgets.QFormLayout.RowWrapPolicy.WrapLongRows)
         af.addRow('Integrals', _row(self.ri, 'aux basis', self.aux))
         af.addRow('Grid', _row(self.grid, 'SCF solver', self.scf_solver))
         af.addRow('Convergence', _row(self.scf_conv, 'optimisation', self.opt_conv))
@@ -532,8 +612,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.input_tabs = QtWidgets.QTabWidget()
         self.stale_label = QtWidgets.QLabel('')
         self.stale_label.setObjectName('muted')
-        refresh = QtWidgets.QPushButton('Write the inputs again from the options')
-        refresh.setToolTip('Drops your own edits')
+        self.stale_label.setWordWrap(True)                   # one line per plan made the window wider with every step
+        refresh = QtWidgets.QPushButton('Write the inputs again')
+        refresh.setToolTip('From the options, as they are now. Drops your own edits.')
         refresh.clicked.connect(lambda: self.make_preview(keep_edits=False))
         only = QtWidgets.QPushButton('Create job folder only')
         only.clicked.connect(lambda: self.submit(run=False))
@@ -543,20 +624,18 @@ class MainWindow(QtWidgets.QMainWindow):
         rl.addWidget(self.input_tabs, 1)
         rl.addWidget(self.stale_label)
         rl.addWidget(_row(refresh, None, only, run))
-        page.addWidget(left)
-        mid_scroll = QtWidgets.QScrollArea()                # a low window scrolls instead of squeezing the rows
-        mid_scroll.setWidgetResizable(True)
-        mid_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        holder = QtWidgets.QWidget()
+        for pane in (left, mid, right):
+            _shrinkable(pane)
+        holder = QtWidgets.QWidget()                         # the options column: long, so it scrolls downwards too
         holder.setObjectName('plain')
         hl = QtWidgets.QVBoxLayout(holder)
         hl.setContentsMargins(0, 0, 0, 0)
         hl.addWidget(mid)
-        mid_scroll.setWidget(holder)
-        mid_scroll.setMinimumWidth(mid.minimumSizeHint().width() + 20)
-        page.addWidget(mid_scroll)
-        page.addWidget(right)
+        for pane, least in ((left, 300), (holder, 380), (right, 320)):
+            page.addWidget(_scrolled(pane, least))
+        page.setChildrenCollapsible(False)                   # a column dragged narrow scrolls; it never vanishes
         page.setSizes([380, 470, 550])
+        self.calc_split = page
         return page
 
     # ---- machines ---------------------------------------------------------------------------------------------------
@@ -1245,6 +1324,44 @@ class MainWindow(QtWidgets.QMainWindow):
             QtWidgets.QMessageBox.warning(self, name, f'{name} is not in File > Machines any more. Add it again with the same name.')
         return bool(name), self.named(name) if name else None
 
+    def calc_needs(self):
+        """How wide each column of the calculation page is with nothing cut off, and the page with all three."""
+        sp = self.calc_split
+        bar = self.style().pixelMetric(QtWidgets.QStyle.PixelMetric.PM_ScrollBarExtent)   # a tall column's own scroll bar
+        needs = [sp.widget(i).widget().minimumSizeHint().width() + bar + 6 for i in range(sp.count())]
+        return needs, sum(needs) + sp.handleWidth() * (sp.count() - 1)
+
+    def fit_screen(self):
+        """Opens as wide as the columns need, if the screen has that much, and never larger than the screen.
+
+        It opened at a fixed 1440 x 920 and gave the columns fixed widths, so on a 2560 x 1600 screen at 150 %
+        (1707 x 1019 of room) the calculation page scrolled sideways although there was room for all of it, and
+        on a laptop the window ran off the edge of the screen.
+        """
+        screen = QtGui.QGuiApplication.primaryScreen()
+        if screen is None:
+            return
+        room = screen.availableGeometry()
+        _needs, page = self.calc_needs()
+        chrome = 40                                          # the window's own frame and margins round the page
+        want_w = max(1440, page + chrome)
+        w = min(want_w, int(room.width() * 0.96))
+        h = min(920, int(room.height() * 0.92))
+        self.resize(max(w, self.minimumSizeHint().width()), max(h, self.minimumSizeHint().height()))
+        self.share_columns(w - chrome)
+
+    def share_columns(self, width):
+        """Each column its full width when it fits, the rest shared out; else in proportion to what each needs."""
+        needs, page = self.calc_needs()
+        spare = width - page
+        if spare >= 0:
+            extra = [spare * f for f in (0.25, 0.35, 0.40)]   # the inputs and the options make most of more room
+            sizes = [int(n + e) for n, e in zip(needs, extra)]
+        else:
+            room = max(width - self.calc_split.handleWidth() * 2, 300)
+            sizes = [int(room * n / sum(needs)) for n in needs]
+        self.calc_split.setSizes(sizes)
+
     # ---- jobs page --------------------------------------------------------------------------------------------------
     def _jobs_page(self):
         page = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical)
@@ -1314,7 +1431,8 @@ class MainWindow(QtWidgets.QMainWindow):
         bottom.addWidget(self.result_tabs)
         bottom.setSizes([600, 700])
         page.addWidget(top)
-        page.addWidget(bottom)
+        page.addWidget(_scrolled(bottom, 600))               # a low window scrolls the results rather than growing past the screen
+        page.setChildrenCollapsible(False)
         page.setSizes([300, 550])
         return page
 

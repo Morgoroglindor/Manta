@@ -147,7 +147,7 @@ The spectrum is a molar absorptivity (area of each band = its oscillator strengt
 magnified curve. The measured λmax is saved with the job and compared with the strongest state within 0.8 eV of it.
 **Compare with experiment** lists every job that has one, with the mean errors, and saves them as CSV.
 
-**Conformer search (GOAT)** is a step for flexible molecules: ORCA searches the conformers with xTB (bonds kept, and every
+**Conformers (GOAT)** is a step for flexible molecules: ORCA searches the conformers with xTB (bonds kept, and every
 drawn double bond held E or Z by a constraint) and the lowest one goes to the DFT optimisation instead of the MMFF one.
 
 ## Presets

@@ -103,7 +103,7 @@ class Batch(Dialog):
     def add_conformers(self):
         e = self.ensembles()
         if not e:
-            QtWidgets.QMessageBox.information(self, 'Conformers', 'No finished job has a conformer search yet. Tick Conformer search (GOAT) in a calculation first.'); return
+            QtWidgets.QMessageBox.information(self, 'Conformers', 'No finished job has a conformer search yet. Tick Conformers (GOAT) in a calculation first.'); return
         name, ok = QtWidgets.QInputDialog.getItem(self, 'Conformers', 'Conformer search', [m['name'] for m, _ in e], 0, False)
         if not ok:
             return

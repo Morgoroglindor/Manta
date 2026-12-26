@@ -173,14 +173,54 @@ def mono_font():
     return f
 
 
+class Shortened(QtWidgets.QLabel):
+    """A one-line label that gives way: what does not fit is cut out of the middle, and the tooltip has it all.
+
+    The status bar held the jobs folder's full path and a hint side by side, and a status bar will not be
+    narrower than what is in it: 920 pixels on their own, more with a longer folder name.
+    """
+
+    def __init__(self, text='', keep=40):
+        super().__init__()
+        self.full = ''
+        self.keep = keep                                     # never narrower than this, unless the text itself is
+        self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored if keep <= 40 else QtWidgets.QSizePolicy.Policy.Preferred,
+                           QtWidgets.QSizePolicy.Policy.Preferred)
+        self.setText(text)
+
+    def text(self):
+        return self.full                                     # what it says, not what fits: callers mean the message
+
+    def setText(self, text):
+        self.full = text or ''
+        self.setToolTip(self.full)
+        self.updateGeometry()
+        self._fit()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._fit()
+
+    def minimumSizeHint(self):
+        natural = self.fontMetrics().horizontalAdvance(self.full) + 8
+        return QtCore.QSize(min(natural, self.keep), super().minimumSizeHint().height())
+
+    def sizeHint(self):
+        return QtCore.QSize(self.fontMetrics().horizontalAdvance(self.full) + 8, super().sizeHint().height())
+
+    def _fit(self):
+        fitted = self.fontMetrics().elidedText(self.full, QtCore.Qt.TextElideMode.ElideMiddle, max(self.width() - 4, 20))
+        QtWidgets.QLabel.setText(self, fitted)
+
+
 class StatusBar(QtWidgets.QStatusBar):
     """Bottom line: ORCA version, resources, running jobs, settings problems. Plain text, no badges."""
 
     def __init__(self):
         super().__init__()
         self.setSizeGripEnabled(False)
-        self.left = QtWidgets.QLabel('')
-        self.warn = QtWidgets.QLabel('')
+        self.left = Shortened('')                            # the information gives way first...
+        self.warn = Shortened('', keep=460)                  # ...a warning stays readable: it says what to do next
         self.warn.setObjectName('warn')
         self.addWidget(self.left, 1)
         self.addPermanentWidget(self.warn)
