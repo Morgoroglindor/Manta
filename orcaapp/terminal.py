@@ -13,10 +13,58 @@ from PyQt6 import QtCore, QtGui, QtWidgets
 from . import machines, theme
 from .background import background
 
-BACK, FORE, CURSOR = '#0B2540', '#E6EDF5', '#F2A600'
-NAMED = dict(black='#33475E', red='#FF8A80', green='#7BD88F', brown='#FFD166', blue='#82B1FF', magenta='#E0A6FF', cyan='#7FE0E6', white='#E6EDF5',
-             brightblack='#8FA3B8', brightred='#FFB0A8', brightgreen='#A8EDB5', brightbrown='#FFE49A', brightblue='#ADCBFF', brightmagenta='#EFC9FF',
-             brightcyan='#B0F0F4', brightwhite='#FFFFFF', bfightmagenta='#EFC9FF')
+# The 16 colours programs ask for (pyte's names: brown is yellow), for a dark and for a light background.
+ON_DARK = dict(black='#33475E', red='#FF8A80', green='#7BD88F', brown='#FFD166', blue='#82B1FF', magenta='#E0A6FF', cyan='#7FE0E6', white='#E6EDF5',
+               brightblack='#8FA3B8', brightred='#FFB0A8', brightgreen='#A8EDB5', brightbrown='#FFE49A', brightblue='#ADCBFF', brightmagenta='#EFC9FF',
+               brightcyan='#B0F0F4', brightwhite='#FFFFFF')
+ON_LIGHT = dict(black='#1A1A1A', red='#B42318', green='#1E7B3A', brown='#8A5A00', blue='#1F4FB8', magenta='#8A2E9E', cyan='#0E6872', white='#5F5E5A',
+                brightblack='#6B6B66', brightred='#C8302A', brightgreen='#2A8545', brightbrown='#946200', brightblue='#2D5CC8', brightmagenta='#9C3AB2',
+                brightcyan='#11727D', brightwhite='#3A3A36')
+#: name: (background, text, cursor, selection, text on the selection); the 16 colours follow from the background
+SCHEMES = {
+    'Navy': ('#0B2540', '#E6EDF5', '#F2A600', '#9CC3F0', '#0B2540'),
+    'Black': ('#0C0C0C', '#D6D6D6', '#F2F2F2', '#9CC3F0', '#0C0C0C'),
+    'Paper': ('#FBFBF8', '#1A1A1A', '#1F4FB8', '#B9D4F5', '#1A1A1A'),
+    'Phosphor': ('#0B1408', '#9CE89A', '#CFFFC8', '#2F5A2A', '#E8FFE4'),
+}
+MATCH, OWN = 'Match the window', 'Your own colours'
+SCHEME = 'Navy'
+BACK = FORE = CURSOR = SELECT = ON_SELECT = CURSOR_IDLE = ''
+NAMED = {}
+
+
+def is_dark(colour):
+    c = QtGui.QColor(colour)
+    return 0.2126 * c.redF() + 0.7152 * c.greenF() + 0.0722 * c.blueF() < 0.5
+
+
+def use_scheme(name='Navy', own=None):
+    """The terminals' colours: one of SCHEMES, MATCH (the window's own theme, light or dark) or OWN, with own a
+    dict of back, fore and cursor. Nothing is repainted here: TerminalPage.recolour() does that."""
+    global SCHEME, BACK, FORE, CURSOR, SELECT, ON_SELECT, CURSOR_IDLE, NAMED
+    own = own or {}
+    if name == MATCH:
+        back, fore, cursor = theme.CARD, theme.TEXT, theme.NAVY_TEXT
+        select, on_select = theme.NAVY_SOFT, theme.TEXT
+    elif name == OWN and own.get('back') and own.get('fore'):
+        back, fore = own['back'], own['fore']
+        cursor = own.get('cursor') or fore
+        select, on_select = ('#9CC3F0', back) if is_dark(back) else ('#B9D4F5', '#1A1A1A')
+    else:
+        name = name if name in SCHEMES else 'Navy'
+        back, fore, cursor, select, on_select = SCHEMES[name]
+    SCHEME = name
+    BACK, FORE, CURSOR, SELECT, ON_SELECT = back, fore, cursor, select, on_select
+    NAMED = dict(ON_DARK if is_dark(back) else ON_LIGHT)
+    NAMED['bfightmagenta'] = NAMED['brightmagenta']           # pyte's own spelling of it
+    if name == 'Phosphor':                                    # a green screen: what is white is its own green
+        NAMED.update(white=fore, brightwhite='#E8FFE4')
+    mix = QtGui.QColor(back)                                  # the cursor when the terminal is not in use
+    mix = QtGui.QColor.fromRgbF(*(0.75 * a + 0.25 * b for a, b in zip(mix.getRgbF()[:3], QtGui.QColor(fore).getRgbF()[:3])))
+    CURSOR_IDLE = mix.name()
+
+
+use_scheme()
 K = QtCore.Qt.Key
 KEYS = {K.Key_Up: 'A', K.Key_Down: 'B', K.Key_Right: 'C', K.Key_Left: 'D', K.Key_Home: 'H', K.Key_End: 'F'}
 TILDE = {K.Key_Insert: 2, K.Key_Delete: 3, K.Key_PageUp: 5, K.Key_PageDown: 6, K.Key_F5: 15, K.Key_F6: 17, K.Key_F7: 18, K.Key_F8: 19, K.Key_F9: 20,
@@ -219,9 +267,9 @@ class Terminal(QtWidgets.QWidget):
                 if key[3]:
                     fg, bg = bg, fg
                 if key[6]:
-                    fg, bg = BACK, '#9CC3F0'
+                    fg, bg = ON_SELECT, SELECT
                 if key[7]:
-                    fg, bg = (BACK, CURSOR) if self.hasFocus() else (CURSOR, '#33475E')
+                    fg, bg = (BACK, CURSOR) if self.hasFocus() else (CURSOR, CURSOR_IDLE)
                 r = QtCore.QRectF(8 + x0 * self.cw, 6 + y * self.lh, (x - x0) * self.cw, self.lh)
                 if bg != BACK:
                     p.fillRect(r, QtGui.QColor(bg))
@@ -356,13 +404,66 @@ class Terminal(QtWidgets.QWidget):
         return '\n'.join(l.rstrip() for l in self.screen.display)
 
 
+def _swatch(back, fore):
+    """A small picture of a scheme for its menu entry: its background with a line of its text colour."""
+    pix = QtGui.QPixmap(18, 14); pix.fill(QtGui.QColor(back))
+    p = QtGui.QPainter(pix); p.fillRect(3, 6, 12, 2, QtGui.QColor(fore)); p.end()
+    return QtGui.QIcon(pix)
+
+
+def contrast(a, b):
+    """WCAG contrast of two colours (1 to 21)."""
+    def lum(c):
+        c = QtGui.QColor(c)
+        v = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in (c.redF(), c.greenF(), c.blueF())]
+        return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]
+    x, y = lum(a), lum(b)
+    return (max(x, y) + 0.05) / (min(x, y) + 0.05)
+
+
+class OwnColours(QtWidgets.QDialog):
+    """Background, text and cursor of the terminals, each from the colour picker, with a sample to judge them by."""
+
+    def __init__(self, own, parent=None):
+        super().__init__(parent); self.setWindowTitle('Your own terminal colours')
+        self.chosen = {'back': own.get('back') or BACK, 'fore': own.get('fore') or FORE, 'cursor': own.get('cursor') or CURSOR}
+        form = QtWidgets.QFormLayout(); self.buttons = {}
+        for key, label in (('back', 'Background'), ('fore', 'Text'), ('cursor', 'Cursor')):
+            b = QtWidgets.QPushButton(); b.clicked.connect(lambda _=False, k=key: self.pick(k)); self.buttons[key] = b; form.addRow(label, b)
+        self.sample = QtWidgets.QLabel(); self.sample.setFont(theme.mono_font()); self.sample.setMinimumHeight(64)
+        self.warn = QtWidgets.QLabel(); self.warn.setObjectName('muted'); self.warn.setWordWrap(True)
+        ok = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok | QtWidgets.QDialogButtonBox.StandardButton.Cancel)
+        ok.accepted.connect(self.accept); ok.rejected.connect(self.reject)
+        lay = QtWidgets.QVBoxLayout(self); lay.addLayout(form); lay.addWidget(self.sample); lay.addWidget(self.warn); lay.addWidget(ok)
+        self.show_them()
+
+    def pick(self, key):
+        c = QtWidgets.QColorDialog.getColor(QtGui.QColor(self.chosen[key]), self, 'Terminal colour')
+        if c.isValid():
+            self.chosen[key] = c.name(); self.show_them()
+
+    def show_them(self):
+        for key, b in self.buttons.items():
+            b.setText(self.chosen[key].upper()); b.setIcon(_swatch(self.chosen[key], self.chosen[key]))
+        back, fore, cur = self.chosen['back'], self.chosen['fore'], self.chosen['cursor']
+        self.sample.setText(f'<div style="background:{back}; color:{fore}; padding:8px;">PS C:\\orca-jobs&gt; orca water.inp'
+                            f'<span style="background:{cur}; color:{back};">&nbsp;</span></div>')
+        r = contrast(back, fore)
+        self.warn.setText('' if r >= 4.5 else f'The text stands out {r:.1f} times from the background: '
+                          'hard to read. 4.5 or more reads well.')
+
+
 class TerminalPage(QtWidgets.QWidget):
     def __init__(self, get_machines):
         super().__init__(); self.get_machines = get_machines
         self.tabs = QtWidgets.QTabWidget(); self.tabs.setObjectName('inputs'); self.tabs.setTabsClosable(True); self.tabs.setMovable(True); self.tabs.tabCloseRequested.connect(self.close_tab)
         self.empty = QtWidgets.QLabel('Open a terminal on this computer or on one of your machines.'); self.empty.setObjectName('muted'); self.empty.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
         self.new = QtWidgets.QPushButton('New terminal'); self.menu = QtWidgets.QMenu(self.new); self.menu.aboutToShow.connect(self.fill); self.new.setMenu(self.menu)
-        row = QtWidgets.QHBoxLayout(); row.addWidget(self.new); row.addStretch(1); lay = QtWidgets.QVBoxLayout(self); lay.setContentsMargins(0, 8, 0, 0); lay.addLayout(row)
+        self.own = {}                                       # back, fore, cursor of Your own colours
+        self.changed = None                                 # told (scheme, own) when the colours change: the window saves them
+        self.colour_menu = QtWidgets.QMenu('Terminal colours', self); self.colour_menu.aboutToShow.connect(self.fill_colours)
+        self.colours = QtWidgets.QPushButton('Colours'); self.colours.setToolTip('The colours of the terminals'); self.colours.setMenu(self.colour_menu)
+        row = QtWidgets.QHBoxLayout(); row.addWidget(self.new); row.addStretch(1); row.addWidget(self.colours); lay = QtWidgets.QVBoxLayout(self); lay.setContentsMargins(0, 8, 0, 0); lay.addLayout(row)
         lay.addWidget(self.tabs, 1); lay.addWidget(self.empty, 1); self.tabs.hide()
 
     def fill(self):
@@ -399,6 +500,40 @@ class TerminalPage(QtWidgets.QWidget):
     def set_font(self):
         for i in range(self.tabs.count()):
             self.tabs.widget(i).set_font()
+
+    # ---- colours
+    def fill_colours(self):
+        m = self.colour_menu; m.clear(); group = QtGui.QActionGroup(m)
+        for name in (*SCHEMES, MATCH):
+            back = SCHEMES[name][0] if name in SCHEMES else theme.CARD
+            fore = SCHEMES[name][1] if name in SCHEMES else theme.TEXT
+            act = m.addAction(_swatch(back, fore), name); act.setCheckable(True); act.setChecked(SCHEME == name); group.addAction(act)
+            act.triggered.connect(lambda _=False, n=name: self.set_colours(n))
+        m.addSeparator()
+        act = m.addAction(_swatch(self.own['back'], self.own['fore']) if self.own.get('back') and self.own.get('fore') else QtGui.QIcon(), OWN + '…')
+        act.setCheckable(True); act.setChecked(SCHEME == OWN); group.addAction(act); act.triggered.connect(self.choose_own)
+
+    def set_colours(self, name, own=None):
+        if own is not None:
+            self.own = dict(own)
+        use_scheme(name, self.own)
+        self.recolour()
+        if self.changed:
+            self.changed(SCHEME, dict(self.own))
+
+    def recolour(self):
+        """Every open terminal in the colours of now (also after the window's theme changed, for MATCH)."""
+        if SCHEME == MATCH:
+            use_scheme(MATCH)
+        for i in range(self.tabs.count()):
+            self.tabs.widget(i).update()
+
+    def choose_own(self):
+        d = OwnColours(self.own or {'back': BACK, 'fore': FORE, 'cursor': CURSOR}, self)
+        if d.exec():
+            self.set_colours(OWN, d.chosen)
+        else:
+            self.fill_colours()                             # the tick goes back where it was
 
     def close_all(self):
         for i in range(self.tabs.count()):

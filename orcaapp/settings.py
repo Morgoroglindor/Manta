@@ -32,6 +32,8 @@ class Settings:
     font_size: int = 12                                     # interface text size (pt), View menu
     theme: str = 'system'                                   # 'light', 'dark' or 'system' (as Windows is), View menu
     accent: str = 'Navy'                                    # one of theme.ACCENTS, View menu
+    terminal_colours: str = 'Navy'                          # one of terminal.SCHEMES, 'Match the window' or 'Your own colours'
+    terminal_own: dict = field(default_factory=dict)        # back, fore, cursor of Your own colours
 
     def orca(self):
         return os.path.join(self.orca_dir, 'orca.exe' if self.system == 'Windows' else 'orca')

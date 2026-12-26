@@ -325,6 +325,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.files = FilesPage(lambda: self.machines, lambda: runner.jobs(self.s.jobs_dir), self.manual)
         self.files.start_in = self.s.jobs_dir
         self.terminals = TerminalPage(lambda: self.machines)
+        self.terminals.set_colours(s.terminal_colours, s.terminal_own if isinstance(s.terminal_own, dict) else {})
+        self.terminals.changed = self.terminal_colours_changed
         self.files.terminal.connect(self.terminal_in)
         tabs.addTab(self.files, 'Files')
         tabs.addTab(self.terminals, 'Terminal')
@@ -387,6 +389,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.accent_actions[name] = act
         self.colour_menu = colour_menu
         self.swatches()
+        v.addMenu(self.terminals.colour_menu)                # the same menu as the Colours button on the Terminal tab
         v.addSeparator()
         act = v.addAction('The look of every figure…', self.open_style)
         act.setToolTip('The figure style the five programs share. The plots here keep their own look; the style is used '
@@ -1961,6 +1964,13 @@ class MainWindow(QtWidgets.QMainWindow):
         mode = {'light': 'Light', 'dark': 'Dark'}[theme.MODE]
         self.status.showMessage(f'{mode}, {theme.ACCENT}' + (' (as the system is set)' if theme.PREF == 'system' else ''), 2500)
 
+    def terminal_colours_changed(self, scheme, own):
+        self.s.terminal_colours, self.s.terminal_own = scheme, own
+        try:
+            self.s.save()
+        except OSError:
+            pass
+
     def swatches(self):
         """Each colour in the Colour menu shown as it looks now, light or dark."""
         for name, act in self.accent_actions.items():
@@ -1988,6 +1998,7 @@ class MainWindow(QtWidgets.QMainWindow):
             theme.recolour(canvas.figure, old) if old else theme.style_figure(canvas.figure)
             canvas.draw_idle()
         self.show_result()
+        self.terminals.recolour()                            # 'Match the window' follows the theme
         for w in self.findChildren(QtWidgets.QWidget):
             w.update()
 
