@@ -85,7 +85,7 @@ def _table(rows):
 
 def _callout(kind, paragraphs):
     warn = kind.lower() in ('warning', 'important', 'attention')
-    bg, edge = ('#FDF1EF', theme.RED) if warn else ('#EEF2F7', theme.NAVY)
+    bg, edge = (theme.RED_BG, theme.RED) if warn else (theme.NAVY_SOFT, theme.NAVY_TEXT)
     body = ''.join(f'<p>{p}</p>' for p in paragraphs)
     return (f'<table width="100%" cellspacing="0" cellpadding="10" style="background:{bg}; margin: 8px 0;">'
             f'<tr><td width="3" style="background:{edge};"></td><td><b>{html.escape(kind.capitalize())}</b>{body}'
@@ -159,12 +159,12 @@ def stylesheet():
     p {{ margin: 0 0 10px 0; line-height: 145%; }}
     li {{ margin-bottom: 5px; line-height: 140%; }}
     li.sub {{ margin-left: 22px; }}
-    pre {{ font-family: 'DejaVu Sans Mono', monospace; font-size: {theme.SIZE - 1}pt; background: #F4F4F1; color: {theme.NAVY};
+    pre {{ font-family: 'DejaVu Sans Mono', monospace; font-size: {theme.SIZE - 1}pt; background: {theme.CODE_BG}; color: {theme.NAVY_TEXT};
           padding: 10px; margin: 6px 0 12px 0; }}
-    code {{ font-family: 'DejaVu Sans Mono', monospace; color: {theme.NAVY}; }}
+    code {{ font-family: 'DejaVu Sans Mono', monospace; color: {theme.NAVY_TEXT}; }}
     table.grid {{ border: 1px solid {theme.LINE}; margin: 6px 0 14px 0; }}
-    table.grid th {{ background: #F4F4F1; text-align: left; font-weight: 600; border-bottom: 1px solid {theme.LINE}; }}
+    table.grid th {{ background: {theme.CODE_BG}; text-align: left; font-weight: 600; border-bottom: 1px solid {theme.LINE}; }}
     table.grid td {{ border-bottom: 1px solid {theme.LINE_SOFT}; }}
     p.eq {{ color: {theme.MUTED}; font-style: italic; font-size: {theme.SIZE - 1}pt; }}
-    a {{ color: {theme.NAVY}; }}
+    a {{ color: {theme.NAVY_TEXT}; }}
     """

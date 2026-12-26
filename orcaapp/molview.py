@@ -92,7 +92,11 @@ class MolView(QtWidgets.QWidget):
             ext = np.abs(x[:, :2]).max(0) + 1.0; s = max(s, 0.47 * min(w / ext[0], h / ext[1])) if not self.surfaces else s
         at = lambda v: QtCore.QPointF(w / 2 + v[0] * s, h / 2 - v[1] * s)
         near, far = x[:, 2].max(), x[:, 2].min(); fog = lambda z: 0.35 * (near - z) / max(near - far, 3.0)
-        white = QtGui.QColor('white'); items = []
+        # far atoms fade into what is behind them: the card of the theme, or white in a saved picture; and carbon,
+        # dark grey, would vanish on a dark card, so it is a lighter grey there
+        on_white = getattr(self, '_on_white', False)
+        white = QtGui.QColor('white' if on_white else theme.CARD); items = []
+        colours = dict(COLOURS, C='#9AA4AE') if theme.DARK and not on_white else COLOURS
 
         def mix(c, k):
             c = QtGui.QColor(c); return QtGui.QColor(*(int(a + (b - a) * k) for a, b in zip(c.getRgb()[:3], white.getRgb()[:3])))
@@ -100,9 +104,9 @@ class MolView(QtWidgets.QWidget):
         for i, j in links:
             m = (x[i] + x[j]) / 2
             for a in (i, j):
-                items.append(((x[a][2] + m[2]) / 2 - 0.05, 'bond', x[a], m, mix(COLOURS.get(self.symbols[a], '#D070B0'), fog(x[a][2]))))
+                items.append(((x[a][2] + m[2]) / 2 - 0.05, 'bond', x[a], m, mix(colours.get(self.symbols[a], '#D070B0'), fog(x[a][2]))))
         for i, el in enumerate(self.symbols):
-            items.append((x[i][2], 'atom', x[i], (0.20 if el == 'H' else 0.33), mix(COLOURS.get(el, '#D070B0'), fog(x[i][2]))))
+            items.append((x[i][2], 'atom', x[i], (0.20 if el == 'H' else 0.33), mix(colours.get(el, '#D070B0'), fog(x[i][2]))))
         for t, n, colour in self.surfaces:
             q = (t - self.centre) @ self.rot.T; light = np.abs(n @ self.rot.T @ np.array([0.3, 0.4, 0.866])); xy = q[..., :2] * [s, -s] + [w / 2, h / 2]
             for z, pts, l in zip(q[..., 2].mean(1), xy, light):
@@ -122,7 +126,12 @@ class MolView(QtWidgets.QWidget):
 
     def picture(self, scale=3):
         img = QtGui.QImage(self.width() * scale, self.height() * scale, QtGui.QImage.Format.Format_ARGB32); img.fill(QtCore.Qt.GlobalColor.white)
-        p = QtGui.QPainter(img); p.setRenderHint(p.RenderHint.Antialiasing); p.scale(scale, scale); self.paint(p, self.width(), self.height()); p.end(); return img
+        p = QtGui.QPainter(img); p.setRenderHint(p.RenderHint.Antialiasing); p.scale(scale, scale); self._on_white = True
+        try:
+            self.paint(p, self.width(), self.height())
+        finally:
+            self._on_white = False
+        p.end(); return img
 
     def mousePressEvent(self, e):
         self.last = e.position()

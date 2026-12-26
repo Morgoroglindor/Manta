@@ -17,19 +17,34 @@ def _fmt(colour, bold=False, italic=False):
     return f
 
 
-class Highlighter(QtGui.QSyntaxHighlighter):
-    RULES = [
-        (re.compile(r'^\s*!.*'), _fmt(theme.NAVY, bold=True)),
-        (re.compile(r'%\w+', re.I), _fmt('#1F6F5C', bold=True)),
-        (re.compile(r'^\s*end\b', re.I), _fmt('#1F6F5C', bold=True)),
-        (re.compile(r'\b(true|false)\b', re.I), _fmt('#6B3FA0')),
-        (re.compile(r'"[^"]*"'), _fmt('#8A5A00')),
-        (re.compile(r'^\s*\*.*'), _fmt('#7A2E1A', bold=True)),
+#: block names and end, true/false, quoted text, the coordinates line: (on light, on dark)
+INPUT_COLOURS = {'block': ('#1F6F5C', '#6FCFB6'), 'switch': ('#6B3FA0', '#C7AAF2'), 'quoted': ('#8A5A00', '#E8B866'),
+                 'geometry': ('#7A2E1A', '#F2A68C')}
+
+
+def rules():
+    """The patterns and their look, in the colours of the theme in use (built again after a switch)."""
+    c = {k: v[1] if theme.DARK else v[0] for k, v in INPUT_COLOURS.items()}
+    return [
+        (re.compile(r'^\s*!.*'), _fmt(theme.NAVY_TEXT, bold=True)),
+        (re.compile(r'%\w+', re.I), _fmt(c['block'], bold=True)),
+        (re.compile(r'^\s*end\b', re.I), _fmt(c['block'], bold=True)),
+        (re.compile(r'\b(true|false)\b', re.I), _fmt(c['switch'])),
+        (re.compile(r'"[^"]*"'), _fmt(c['quoted'])),
+        (re.compile(r'^\s*\*.*'), _fmt(c['geometry'], bold=True)),
         (re.compile(r'#.*'), _fmt(theme.MUTED, italic=True)),
     ]
 
+
+class Highlighter(QtGui.QSyntaxHighlighter):
+    def rehighlight(self):
+        self._rules = rules()
+        super().rehighlight()
+
     def highlightBlock(self, text):
-        for pat, fmt in self.RULES:
+        if getattr(self, '_rules', None) is None or getattr(self, '_mode', None) != (theme.MODE, theme.ACCENT):
+            self._rules, self._mode = rules(), (theme.MODE, theme.ACCENT)
+        for pat, fmt in self._rules:
             for m in pat.finditer(text):
                 self.setFormat(m.start(), m.end() - m.start(), fmt)
 

@@ -57,8 +57,9 @@ def main(show=None):
     if s is None:                       # first run: keep what was detected; File > Settings changes it, problems show in
         s = settings_mod.detect()       # the window instead of a dialog in front of it
         s.save()
-    theme.apply(app, s.font_size)
+    theme.apply(app, s.font_size, s.theme, s.accent)
     w = MainWindow(s)
+    theme.follow_system(app, w.retheme)                     # Windows switched to dark: Manta too, if so chosen
     try:                                # the other programs' home window shows which version of Manta last ran
         import shared
         import version

@@ -365,6 +365,29 @@ class MainWindow(QtWidgets.QMainWindow):
             act.setShortcuts([QtGui.QKeySequence(k) for k in keys])
             act.triggered.connect(lambda _=False, st=step: self.change_text_size(st))
         v.addSeparator()
+        mode_menu = v.addMenu('Theme')
+        group = QtGui.QActionGroup(self)
+        self.theme_actions = {}
+        for label, key in (('Light', 'light'), ('Dark', 'dark'), ('Follow system', 'system')):
+            act = mode_menu.addAction(label)
+            act.setCheckable(True)
+            act.setChecked(key == theme.PREF)
+            group.addAction(act)
+            act.triggered.connect(lambda _=False, k=key: self.change_theme(pref=k))
+            self.theme_actions[key] = act
+        colour_menu = v.addMenu('Colour')
+        group = QtGui.QActionGroup(self)
+        self.accent_actions = {}
+        for name in theme.ACCENTS:
+            act = colour_menu.addAction(name)
+            act.setCheckable(True)
+            act.setChecked(name == theme.ACCENT)
+            group.addAction(act)
+            act.triggered.connect(lambda _=False, n=name: self.change_theme(accent=n))
+            self.accent_actions[name] = act
+        self.colour_menu = colour_menu
+        self.swatches()
+        v.addSeparator()
         act = v.addAction('The look of every figure…', self.open_style)
         act.setToolTip('The figure style the five programs share. The plots here keep their own look; the style is used '
                        'where a figure is drawn again for saving (Export figure in Spinora, Figure for publication in '
@@ -892,7 +915,7 @@ class MainWindow(QtWidgets.QMainWindow):
         win_shell.remember(path)                            # Recent, on the taskbar button's right-click menu
         d = QtWidgets.QDialog(self); d.setWindowTitle(os.path.basename(path)); d.resize(760, 560)
         e = InputEditor(parse.read(path), self.manual)
-        note = QtWidgets.QLabel(os.path.dirname(path)); note.setStyleSheet(f'color: {theme.MUTED}')
+        note = QtWidgets.QLabel(os.path.dirname(path)); note.setObjectName('muted')
         box = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Save |
                                          QtWidgets.QDialogButtonBox.StandardButton.Close)
 
@@ -1065,6 +1088,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.mark_stale()
 
     def calc(self):
+        """The calculation as it will run: steps that cannot go with the others are left out (see show_rows)."""
+        return protocols.without_unused(self.ticked())
+
+    def ticked(self):
+        """The calculation exactly as the controls are set, greyed boxes included."""
         solv = self.solvent.currentText()
         return protocols.Calc(
             charge=self.charge.value(), mult=self.mult.value(), nprocs=self.nprocs.value(),
@@ -1130,8 +1158,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.scan.setVisible(c.path == 'scan')
         self.b_product.setVisible(c.path == 'neb')
         self.form.setRowVisible(self.acid_h, c.acid)
-        for k in ('raman', 'irc'):
-            self.steps_box[k].setEnabled(c.freq if k == 'raman' else c.path in ('neb', 'ts'))
+        why = protocols.unused(self.ticked())
+        for k, cb in self.steps_box.items():
+            own = cb.property('own_tip')
+            if own is None:
+                own = cb.toolTip()
+                cb.setProperty('own_tip', own)
+            cb.setEnabled(k not in why)                      # the tick is kept: it counts again once it can run
+            cb.setToolTip(why.get(k, own))
 
     def choose_product(self):
         path, _ = QtWidgets.QFileDialog.getOpenFileName(self, 'The product', os.path.expanduser('~'), 'XYZ (*.xyz)')
@@ -1847,7 +1881,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 while not c.isNull() and n < 300:
                     es = QtWidgets.QTextEdit.ExtraSelection()
                     es.cursor = c
-                    es.format.setBackground(QtGui.QColor('#FFE9A8'))
+                    es.format.setBackground(QtGui.QColor(theme.FOUND))
+                    es.format.setForeground(QtGui.QColor(theme.TEXT))
                     sel.append(es)
                     c = doc.find(w, c)
                     n += 1
@@ -1911,6 +1946,50 @@ class MainWindow(QtWidgets.QMainWindow):
         self.terminals.set_font()
         self.show_result()                                  # plots take the new size
         self.status.showMessage(f'Text size {size} pt', 2500)
+
+    def change_theme(self, pref=None, accent=None):
+        """View > Theme / Colour: the whole window at once, remembered for next time."""
+        app = QtWidgets.QApplication.instance()
+        old = theme.colours()
+        theme.set_theme(app, pref, accent)
+        self.s.theme, self.s.accent = theme.PREF, theme.ACCENT
+        try:
+            self.s.save()
+        except OSError:
+            pass
+        self.retheme(old)
+        mode = {'light': 'Light', 'dark': 'Dark'}[theme.MODE]
+        self.status.showMessage(f'{mode}, {theme.ACCENT}' + (' (as the system is set)' if theme.PREF == 'system' else ''), 2500)
+
+    def swatches(self):
+        """Each colour in the Colour menu shown as it looks now, light or dark."""
+        for name, act in self.accent_actions.items():
+            pix = QtGui.QPixmap(14, 14)
+            pix.fill(QtGui.QColor(theme.ACCENTS[name][theme.MODE][0]))
+            act.setIcon(QtGui.QIcon(pix))
+
+    def retheme(self, old=None):
+        """Redraws what keeps the colours it was made with: the inputs' colours, the manual, the job states, the
+        molecule, and every plot open in the window. The style sheet and the palette did the rest."""
+        from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as Canvas
+        old = old or {}
+        for key, act in self.theme_actions.items():
+            act.setChecked(key == theme.PREF)
+        for name, act in self.accent_actions.items():
+            act.setChecked(name == theme.ACCENT)
+        self.swatches()
+        self.man_view.document().setDefaultStyleSheet(mdview.stylesheet())
+        if self.man_results.currentItem():
+            self.open_manual_hit(self.man_results.currentItem())
+        for e in getattr(self, 'editors', []):              # the same text, the highlighter in the new colours
+            e.hl.rehighlight()
+        self.refresh_jobs()
+        for canvas in self.findChildren(Canvas):
+            theme.recolour(canvas.figure, old) if old else theme.style_figure(canvas.figure)
+            canvas.draw_idle()
+        self.show_result()
+        for w in self.findChildren(QtWidgets.QWidget):
+            w.update()
 
     def install_launcher(self):
         path = settings_mod.install_desktop_entry()

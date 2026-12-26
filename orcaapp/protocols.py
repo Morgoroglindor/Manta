@@ -319,7 +319,7 @@ def steps(c, ram_mb=0, double_bonds=(), homo=None, ox_mult=None):
             out.append(Step(name, 'xTB path to the product (NEB-TS)', f'! XTB2 NEB-TS{alpb}\n%neb\n  Product "product.xyz"\n  PreOpt true\nend\n{pal}' + _geom(c, geom)))
             copies = [((name + '_NEB-TS_converged.xyz', name + '.xyz'), 'ts_guess.xyz')]
             geom = 'ts_guess.xyz'; name = nxt('ts')
-        text = _dft_line(c, c.opt_functional, c.opt_basis, 'OptTS Freq') + '%geom\n  Calc_Hess true\nend\n' + _common(c, fun=c.opt_functional) + block + _geom(c, geom)
+        text = _dft_line(c, c.opt_functional, c.opt_basis, 'OptTS Freq Raman' if c.raman else 'OptTS Freq') + '%geom\n  Calc_Hess true\nend\n' + _common(c, fun=c.opt_functional) + block + _geom(c, geom)
         out.append(Step(name, f'{c.opt_functional}/{c.opt_basis} transition state + frequencies', text, makes_geometry=True, copies=copies))
         ts, geom = name, name + '.xyz'
         if c.irc:
@@ -353,13 +353,15 @@ def steps(c, ram_mb=0, double_bonds=(), homo=None, ox_mult=None):
         text = _dft_line(o, c.opt_functional, c.opt_basis, 'Opt Freq') + _common(c, fun=c.opt_functional) + block + _geom(o, start)
         out.append(Step(name, f'{c.opt_functional}/{c.opt_basis} optimisation + frequencies, {what}', text, makes_geometry=True))
     if c.nmr:
-        name = nxt('nmr'); n = replace(c, aux='AutoAux' if c.aux == 'auto' else c.aux)
-        text = _dft_line(n, c.nmr_functional, c.nmr_basis, 'NMR', disp=False) + _common(c, fun=c.nmr_functional) + block + _geom(c, geom)
+        # its own name for the changed Calc: `n` is the step counter nxt() adds to, and taking it over made every
+        # step after the shieldings (orbitals, TDDFT, ESD, STEOM) stop on Calc + 1
+        name = nxt('nmr'); for_nmr = replace(c, aux='AutoAux' if c.aux == 'auto' else c.aux)
+        text = _dft_line(for_nmr, c.nmr_functional, c.nmr_basis, 'NMR', disp=False) + _common(c, fun=c.nmr_functional) + block + _geom(c, geom)
         out.append(Step(name, f'{c.nmr_functional}/{c.nmr_basis} NMR shieldings', text))
     if c.orbitals:
         name = nxt('orbitals'); grid = ''.join(f'  dim{k} 60\n' for k in (1, 2, 3))
         if homo is not None:
-            grid += ''.join(f'  MO("{f}.cube", {n}, 0);\n' for f, n in (('homo-1', homo - 1), ('homo', homo), ('lumo', homo + 1), ('lumo+1', homo + 2)) if n >= 0)
+            grid += ''.join(f'  MO("{f}.cube", {k}, 0);\n' for f, k in (('homo-1', homo - 1), ('homo', homo), ('lumo', homo + 1), ('lumo+1', homo + 2)) if k >= 0)
         grid += '  ElDens("density.cube");\n' + ('  SpinDens("spin.cube");\n' if c.mult > 1 else '')
         text = _dft_line(c, c.opt_functional, c.opt_basis, '') + _common(c, fun=c.opt_functional) + block + f'%plots\n  Format Gaussian_Cube\n{grid}end\n' + _geom(c, geom)
         out.append(Step(name, f'{c.opt_functional}/{c.opt_basis} orbitals and density', text))
@@ -398,6 +400,41 @@ def steps(c, ram_mb=0, double_bonds=(), homo=None, ox_mult=None):
                 + _geom(c, geom))
         out.append(Step(name, f'DLPNO-STEOM-CCSD/{c.steom_basis} ({nr} states)', text))
     return out
+
+
+STEP_FLAGS = ('conformers', 'xtb_preopt', 'optimise', 'freq', 'raman', 'nmr', 'orbitals', 'tddft', 'esd', 'steom', 'irc')
+
+
+def unused(c):
+    """{step: why} for the steps that are ticked or not but that this calculation would not run as it stands.
+
+    steps() quietly passed over them - NMR with a scan, Raman without frequencies, IRC with no transition state -
+    so a box stayed ticked for nothing, and Raman left ticked under a greyed box kept Run off with no way to untick it.
+    The window greys these out with the reason and leaves them out of the calculation.
+    """
+    out = {}
+    if c.path == 'scan':
+        for k in STEP_FLAGS:
+            if k != 'conformers':
+                out[k] = 'A scan is a job of its own: only the conformer search can come before it.'
+        return out
+    if c.path:
+        out['optimise'] = 'A transition state search optimises the structure itself.'
+        out['xtb_preopt'] = 'A transition state search starts from the structure as it is.'
+    elif c.conformers:
+        out['xtb_preopt'] = 'The conformer search already gives an xTB geometry.'
+    elif not c.optimise:
+        out['xtb_preopt'] = 'The xTB pre-optimisation goes before the DFT optimisation: tick that too.'
+    if not c.freq:
+        out['raman'] = 'Raman intensities come with the frequencies: tick those too.'
+    if c.path not in ('neb', 'ts'):
+        out['irc'] = 'The IRC follows a transition state: choose one under Reaction path.'
+    return out
+
+
+def without_unused(c):
+    """The calculation with the steps it would not run turned off, as the window sends it."""
+    return replace(c, **{k: False for k in unused(c)})
 
 
 def blockers(c, ram_mb=0):

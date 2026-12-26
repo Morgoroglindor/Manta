@@ -84,7 +84,7 @@ def snapshot(win):
         mols.append(dict(name=m.name, xyz=[list(a) for a in m.xyz], charge=int(m.charge), mult=int(m.mult),
                          method=m.method, notes=list(m.notes)))
     return dict(kind='manta-recovery', version=1, when=time.time(), preset=win.preset.currentText(),
-                calc=asdict(win.calc()), mols=mols, edits={k: v[1] for k, v in win.edited().items()})
+                calc=asdict(win.ticked() if hasattr(win, 'ticked') else win.calc()), mols=mols, edits={k: v[1] for k, v in win.edited().items()})
 
 
 def write_session(path, data):
