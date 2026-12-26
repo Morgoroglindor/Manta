@@ -5,6 +5,8 @@ import tempfile
 
 _dir = tempfile.mkdtemp(prefix='manta-test-')
 os.environ['MANTA_SETTINGS_FILE'] = os.path.join(_dir, 'settings.ini')
+os.environ['KHEMEIA_ONE_COPY'] = 'off'
+os.environ['KHEMEIA_NO_SHELL'] = 'on'       # and nothing the tests open joins the person's own Recent list                   # the tests start the program over and over: each one keeps its own windows
 os.environ.setdefault('KHEMEIA_SHARED', os.path.join(_dir, 'shared.json'))
 with open(os.environ['MANTA_SETTINGS_FILE'], 'w', encoding='utf-8') as f:
     f.write('[General]\nupdate_auto=false\n')                # nothing in a test ever asks GitHub

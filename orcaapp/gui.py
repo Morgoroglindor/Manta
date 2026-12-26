@@ -9,6 +9,8 @@ import subprocess
 import sys
 import time
 
+import win_shell
+
 import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
@@ -270,6 +272,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.setCentralWidget(central)
         m = self.menuBar().addMenu('&File')
         m.addAction('Open structure…', 'Ctrl+O', self.open_file)
+        m.addAction('Open an ORCA output…', 'Ctrl+Shift+O', self.open_output)
+        m.addAction('Open an ORCA input…', self.open_input)
         m.addAction('Settings…', self.edit_settings)
         m.addAction('Machines…', self.edit_machines)
         m.addSeparator()
@@ -788,10 +792,97 @@ class MainWindow(QtWidgets.QMainWindow):
             self, 'Open a structure', os.path.expanduser('~'),
             'Structures (*.sed *.mol *.sdf *.sd *.smi *.smiles *.xyz);;All files (*)')
         if path:
+            win_shell.remember(path)                        # Recent, on the taskbar button's right-click menu
             try:
                 self.set_molecules(structure.load(path, self.s.kekulex_dir))
             except Exception as e:
                 QtWidgets.QMessageBox.warning(self, 'Could not read the file', str(e))
+
+    def open_input(self):
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self, 'Open an ORCA input', os.path.expanduser('~'), 'ORCA input (*.inp);;All files (*)')
+        if path:
+            self.show_input(path)
+
+    def show_input(self, path):
+        """Shows an input file written elsewhere in a window of its own, with the keyword help Manta has.
+
+        The job builder's editors belong to the steps of a job, so there was nowhere for someone else's input
+        file to go, and double-clicking one did nothing.
+        """
+        win_shell.remember(path)                            # Recent, on the taskbar button's right-click menu
+        d = QtWidgets.QDialog(self); d.setWindowTitle(os.path.basename(path)); d.resize(760, 560)
+        e = InputEditor(parse.read(path), self.manual)
+        note = QtWidgets.QLabel(os.path.dirname(path)); note.setStyleSheet(f'color: {theme.MUTED}')
+        box = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Save |
+                                         QtWidgets.QDialogButtonBox.StandardButton.Close)
+
+        def save():
+            try:
+                with open(path, 'w', encoding='utf-8') as f:
+                    f.write(e.toPlainText())
+                note.setText('Saved.')
+            except OSError as ex:
+                QtWidgets.QMessageBox.warning(d, 'Could not write the file', str(ex))
+        box.accepted.connect(save); box.rejected.connect(d.close)
+        lay = QtWidgets.QVBoxLayout(d); lay.addWidget(note); lay.addWidget(e, 1); lay.addWidget(box)
+        d.show()
+        return d
+
+    def open_output(self):
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self, 'Open an ORCA output', os.path.expanduser('~'), 'ORCA output (*.out *.log);;All files (*)')
+        if path:
+            self.show_output(path)
+
+    def show_output(self, path):
+        """Reads an ORCA output from anywhere - not only one of Manta's own jobs - and says what is in it.
+
+        Double-clicking a .out file used to do nothing for Manta, even though it is the program for them, and a
+        calculation someone else ran or an older one outside the jobs folder could not be looked at at all.
+        """
+        win_shell.remember(path)                            # Recent, on the taskbar button's right-click menu
+        text = parse.read(path)
+        if not text:
+            QtWidgets.QMessageBox.warning(self, 'Could not read the file', path); return
+        if 'O   R   C   A' not in text and not parse.terminated(text):
+            QtWidgets.QMessageBox.warning(self, 'Not an ORCA output', 'This file does not look like one.'); return
+        html = [f'<p><b>{os.path.basename(path)}</b><br>'
+                f'<span style="color:{theme.MUTED}">{os.path.dirname(path)}</span></p><p>']
+        if parse.terminated(text):
+            html.append('Finished normally.')
+        else:
+            why = parse.error_line(text)
+            html.append(f'<span style="color:{theme.RED}">Did not finish'
+                        + (f': {why}' if why else ' (no reason given - it may still be running).') + '</span>')
+        if parse.opt_converged(text):
+            html.append('<br>The geometry optimisation converged.')
+        t = parse_results.thermo(text)
+        for key, label in (('E', 'energy'), ('H', 'enthalpy'), ('G', 'free energy')):
+            if key in t:
+                html.append(f'<br>{label} {t[key]:.6f} hartree')
+        if t.get('T'):
+            html.append(f' (at {t["T"]:g} K)')
+        bad = parse.imaginary(text)
+        if bad:
+            one = len(bad) == 1
+            html.append(f'<br><span style="color:{theme.RED}">{len(bad)} imaginary '
+                        f'{"frequency" if one else "frequencies"}: '
+                        + ', '.join(f'{v:.1f}' for v in bad) + ' cm-1 - not a minimum.</span>')
+        s2 = parse.s2(text)
+        if s2:
+            html.append(f'<br>&lt;S²&gt; {s2[0]:.4f}' + (f' (expected {s2[1]:.4f})' if s2[1] is not None else ''))
+        for name, rows in (('infrared', parse_results.ir(text)), ('Raman', parse_results.raman(text))):
+            if rows:
+                html.append(f'<br>{len(rows)} {name} bands, strongest at '
+                            f'{max(rows, key=lambda r: r[2])[1]:.0f} cm-1')
+        states = parse.excitations(text)
+        if states:
+            strongest = max(states, key=lambda s: s[3])
+            html.append(f'<br>{len(states)} excited states, strongest at {strongest[2]:.1f} nm '
+                        f'(f = {strongest[3]:.4f})')
+        html.append('</p>')
+        self.result_text.setHtml(''.join(html))
 
     def use_smiles(self):
         try:
@@ -1258,6 +1349,13 @@ class MainWindow(QtWidgets.QMainWindow):
         """A notification for every job that ended since the last look."""
         old, self.states = self.states, states
         ended = [(d, s) for d, s in states.items() if old and old.get(d) in ('running', 'queued') and s in ('done', 'failed', 'stopped')]
+        going = [d for d, s in states.items() if s in ('running', 'queued')]
+        if going:
+            win_shell.working(self)                         # the taskbar button says a calculation is going on
+        else:
+            win_shell.progress(self, 0, 0)
+        if ended:
+            win_shell.attention(self)                       # and it flashes: a calculation can take hours
         if not ended or not QtWidgets.QSystemTrayIcon.isSystemTrayAvailable():
             return
         if self.tray is None:

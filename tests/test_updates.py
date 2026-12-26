@@ -83,3 +83,37 @@ def test_manta_asks_about_its_own_releases_only():
     """Its own repository, and its own settings store: Manta's theme module is only the splash screen's shim."""
     assert updates.REPO == 'Morgoroglindor/Manta'
     assert 'MANTA_SETTINGS_FILE' in open(updates.__file__, encoding='utf-8').read()
+
+
+def test_a_check_that_can_never_be_told_anything_stops_asking(qapp):
+    """GitHub answers "not found" to anyone without a token, because the repository is private.
+
+    The daily check used to ask again every day for something it could never be told. Now the first such answer
+    turns it off, and a token the user puts in turns it back on.
+    """
+    def refused():
+        raise updates.NoAccess('HTTP Error 404: Not Found')
+
+    got = []; s = Box()
+    wait(qapp, updates.check(lambda k, i: got.append(k), s, True, refused))
+    assert got == ['noaccess'] and s['update_auto'] == 'false' and 'update_checked' not in s
+    assert not updates.due(s)                                    # and so it does not ask again tomorrow
+
+    quiet = []; s2 = Box()                                       # nobody is told when they did not ask
+    wait(qapp, updates.check(lambda k, i: quiet.append(k), s2, False, refused))
+    assert quiet == [] and s2['update_auto'] == 'false'
+
+    with_key = []; s3 = Box(update_token='a-token-the-user-put-in')
+    wait(qapp, updates.check(lambda k, i: with_key.append(k), s3, True, refused))
+    assert with_key == ['failed'] and 'update_auto' not in s3    # with a token it keeps trying: that 404 means something else
+
+
+def test_the_token_is_sent_with_the_request(monkeypatch):
+    seen = []
+
+    def fake(req, timeout):
+        seen.append(req); return io.BytesIO(json.dumps(dict(tag_name='v9.0.0', html_url='')).encode())
+    monkeypatch.setattr(updates.urllib.request, 'urlopen', fake)
+    updates.latest(key='a-token-the-user-put-in')
+    assert seen[0].headers.get('Authorization') == 'Bearer a-token-the-user-put-in'
+    assert updates.token(Box(update_token='  spaced  ')) == 'spaced' and updates.token(Box()) == ''

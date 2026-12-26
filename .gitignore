@@ -10,3 +10,4 @@ installer_output/
 docs/
 # the build writes a spec at the root; the ones under packaging/ are written by hand and belong here
 !packaging/linux/*.spec
+version_info.txt

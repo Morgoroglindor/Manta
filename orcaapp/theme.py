@@ -1,5 +1,6 @@
 """theme.py - Manta's look: the ocean palette, the Qt style sheet, the app icon, the header bar and the matplotlib style."""
 import os
+import sys
 
 from PyQt6 import QtCore, QtGui, QtWidgets
 
@@ -143,6 +144,12 @@ def apply(app, size=None):
     FAMILY = load_fonts()
     set_size(app, size or SIZE)
     app.setWindowIcon(icon())
+    if sys.platform == 'win32':                            # its own taskbar button and icon, named as the shortcuts are:
+        try:                                               # without this Windows gives a pinned icon and the running
+            import ctypes                                  # window two separate buttons, and pinning makes a dead one
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('Manta.ORCA')
+        except Exception:
+            pass
 
 
 def set_size(app, size):

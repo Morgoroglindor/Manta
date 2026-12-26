@@ -8,6 +8,8 @@ import time
 
 from PyQt6 import QtCore, QtGui, QtWidgets
 
+import win_shell
+
 from . import machines, remote, runner, theme, safe
 from .background import background
 from .editor import InputEditor
@@ -450,6 +452,8 @@ class FilesPage(QtWidgets.QWidget):
 
         def end(text):
             self.stop = None; self.foot.hide(); to.path and to.reload()
+            win_shell.progress(self.window(), 0, 0)           # the taskbar button goes back to how it was
+            win_shell.attention(self.window())                # a copy to a machine takes a while: say when it is over
             if text:
                 pane.sorry(text)
 
@@ -463,3 +467,4 @@ class FilesPage(QtWidgets.QWidget):
 
     def progress(self, name, done, total):
         self.label.setText(f'{name}   {size_text(done)} of {size_text(total)}'); self.bar.setValue(int(1000 * done / total) if total else 0)
+        win_shell.progress(self.window(), done, total)       # and on the taskbar button: copying can take a long time

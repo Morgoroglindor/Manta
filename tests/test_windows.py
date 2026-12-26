@@ -285,3 +285,44 @@ def test_a_console_that_closed_mid_resize_does_not_end_manta(app):
     t.resized()                                              # used to raise, and Qt turned that into a dead program
     t.send('whatever')
     assert t.screen.columns == t.grid()[0]                   # the screen still followed the window
+
+
+def test_an_orca_output_from_anywhere_can_be_looked_at(win, tmp_path):
+    """An output of a calculation Manta did not run: double-clicking one used to do nothing at all."""
+    out = tmp_path / 'somebody_elses.out'
+    out.write_text('\n'.join([
+        '                   O   R   C   A',
+        'THE OPTIMIZATION HAS CONVERGED',
+        'FINAL SINGLE POINT ENERGY      -76.123456789',
+        'Total enthalpy                 ...    -76.100000',
+        'Final Gibbs free energy        ...    -76.150000',
+        'Temperature                    ...    298.15 K',
+        'VIBRATIONAL FREQUENCIES',
+        '     6:      -42.123456 cm**-1 ***imaginary mode***',
+        'ORCA TERMINATED NORMALLY',
+    ]), encoding='utf-8')
+    w = win([])
+    w.show_output(str(out))
+    said = w.result_text.toPlainText()
+    assert 'somebody_elses.out' in said and 'Finished normally' in said
+    assert 'converged' in said and '-76.123457' in said and '-76.150000' in said
+    assert '1 imaginary frequency' in said and '-42.1' in said      # and so not a minimum
+
+    other = tmp_path / 'shopping.txt'; other.write_text('milk\nbread\n', encoding='utf-8')
+    w.show_output(str(other))
+    assert 'Not an ORCA output' in ' '.join(w.said) or 'does not look like one' in ' '.join(w.said)
+
+
+def test_an_orca_input_written_elsewhere_opens_in_a_window(win, tmp_path):
+    """A .inp file of someone else's: the job builder's editors belong to a job, so there was nowhere for it to go."""
+    f = tmp_path / 'theirs.inp'; f.write_text('! B3LYP def2-SVP Opt\n\n* xyz 0 1\nO 0 0 0\n*\n', encoding='utf-8')
+    w = win([])
+    d = w.show_input(str(f))
+    try:
+        e = d.findChild(QtWidgets.QPlainTextEdit)
+        assert e is not None and 'B3LYP' in e.toPlainText()
+        e.setPlainText('! PBE0 def2-TZVP\n')
+        d.findChild(QtWidgets.QDialogButtonBox).button(QtWidgets.QDialogButtonBox.StandardButton.Save).click()
+        assert f.read_text(encoding='utf-8') == '! PBE0 def2-TZVP\n'
+    finally:
+        d.close()

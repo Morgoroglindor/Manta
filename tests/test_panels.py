@@ -51,6 +51,25 @@ def test_notification(win, monkeypatch):
     win.announce({'a/x': 'running', 'a/y': 'queued', 'a/z': 'done'}); assert not said; win.announce({'a/x': 'done', 'a/y': 'running', 'a/z': 'done'}); win.announce({'a/x': 'done', 'a/y': 'failed', 'a/z': 'done'}); assert ['x finished' in said[0][1], 'y failed' in said[1][1], len(said)] == [True, True, 2]
 
 
+def test_the_taskbar_button_says_what_the_calculations_are_doing(win, monkeypatch):
+    """A calculation runs for hours behind other windows: the button has to show it, and say when it is over."""
+    import win_shell
+    seen = []
+    monkeypatch.setattr(win_shell, 'progress', lambda w, done, total, state=None: seen.append(('progress', done, total, state)))
+    monkeypatch.setattr(win_shell, 'working', lambda w: seen.append(('working',)))
+    monkeypatch.setattr(win_shell, 'attention', lambda w: seen.append(('flash',)))
+    monkeypatch.setattr(QtWidgets.QSystemTrayIcon, 'isSystemTrayAvailable', staticmethod(lambda: False))
+
+    win.announce({'a/x': 'running'})
+    assert seen == [('working',)]                            # something is going on
+    seen.clear()
+    win.announce({'a/x': 'done'})
+    assert ('progress', 0, 0, None) in seen and ('flash',) in seen   # over, and the button asks for a look
+    seen.clear()
+    win.announce({'a/x': 'done'})                            # nothing new: no second flash
+    assert seen == [('progress', 0, 0, None)]
+
+
 def test_many_calculations(win, tmp_path, monkeypatch):
     m = machines.Machine(name='pc', kind='wsl', distro='none', orca_dir='/o', ram_mb=16000); win.machines = [m]; win.fill_machines(); started = []; monkeypatch.setattr(win, 'run_all', lambda m, dirs: started.extend(dirs))
     win.preset.setCurrentText('Geometry optimisation + frequencies'); b = tools.Batch(win); b.add(structure.from_smiles('O', 'water') + structure.from_smiles('CO', 'methanol')); b.methods.setText('B3LYP, PBE0'); assert '4 jobs' in b.go.text(); b.run()
