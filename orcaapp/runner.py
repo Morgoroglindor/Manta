@@ -332,7 +332,9 @@ def status(d):
         return ('new' if not meta.get('launcher') else ('queued' if alive(d, meta) else 'stopped')), '', 0
     last = lines[-1]
     word, step = last[1], (last[2] if len(last) > 2 else '')
-    live = alive(d, meta)
+    # a log that ends in DONE or FAILED is a job that stopped: asking the system whether it still runs costs a
+    # systemctl process (about 10 ms on a busy machine) and the answer cannot change what is reported below
+    live = False if word in ('DONE', 'FAILED') else alive(d, meta)
     elapsed, t0 = 0, None                                   # every run from its first step to its end, without the queue
     for i, l in enumerate(lines):
         if l[1] == 'START' and t0 is None:

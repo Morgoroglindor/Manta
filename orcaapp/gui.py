@@ -1418,8 +1418,9 @@ class MainWindow(QtWidgets.QMainWindow):
         b_run = QtWidgets.QPushButton('Start / continue')
         b_run.setToolTip('Finished steps are kept; an unfinished optimisation goes on from its last geometry')
         b_run.clicked.connect(self.restart_job)
-        b_cancel = QtWidgets.QPushButton('Cancel')
+        b_cancel = self.b_cancel = QtWidgets.QPushButton('Cancel')
         b_cancel.setObjectName('danger')
+        b_cancel.setEnabled(False)                          # only a job that is running or waiting can be cancelled
         b_cancel.clicked.connect(self.cancel_job)
         b_open = QtWidgets.QPushButton('Open folder')
         b_open.clicked.connect(self.open_folder)
@@ -1476,12 +1477,13 @@ class MainWindow(QtWidgets.QMainWindow):
     def refresh_jobs(self):
         keep = self.selected_job()
         dirs = runner.jobs(self.s.jobs_dir)
-        self.announce({d: runner.status(d)[0] for d in dirs})
+        known = {d: runner.status(d) for d in dirs}         # once per job: a running one is a question to the system
+        self.announce({d: st[0] for d, st in known.items()})
         self.table.blockSignals(True)
         self.table.setRowCount(len(dirs))
         for r, d in enumerate(dirs):
             meta = runner.read_meta(d) or {}
-            state, step, secs = runner.status(d)
+            state, step, secs = known[d]
             vals = [meta.get('name', ''), f"{meta.get('molecule', '')} {meta.get('formula', '')}", state, step,
                     time.strftime('%H:%M:%S', time.gmtime(secs)) if secs else '', meta.get('machine') or (remote.read(d) or {}).get('machine') or 'This computer', d]
             for c, v in enumerate(vals):
@@ -1496,7 +1498,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.table.selectRow(r)
         self.table.blockSignals(False)
         self.table.resizeColumnsToContents()
-        self.update_header(dirs)
+        self.update_header(dirs, known)
         if keep:
             self.show_result()
 
@@ -1555,13 +1557,25 @@ class MainWindow(QtWidgets.QMainWindow):
                 if m:
                     self.start_on(m, d)
                 return
+            if sys.platform == 'win32':                     # written by Manta on another computer: run.sh needs bash
+                QtWidgets.QMessageBox.information(self, os.path.basename(d), 'This job was written for a computer that '
+                                                 'runs ORCA itself. Open it there, or write it again here for one of '
+                                                 'your machines (File > Machines).')
+                return
             if os.path.exists(os.path.join(d, 'status.log')):
                 os.rename(os.path.join(d, 'status.log'), os.path.join(d, f'status.{int(time.time())}.log'))
-            runner.start(d)
+            try:
+                runner.start(d)
+            except Exception as e:                          # no systemd and no bash, a folder gone, no permission
+                QtWidgets.QMessageBox.warning(self, 'Could not start', str(e))
             self.refresh_jobs()
 
     def cancel_job(self):
         d = self.selected_job()
+        if d and runner.status(d)[0] not in ('running', 'queued'):
+            # cancelling writes FAILED into the log: on a job that has finished that would throw its result away
+            self.status.showMessage(f'{os.path.basename(d)} is not running.', 6000)
+            return
         if d and QtWidgets.QMessageBox.question(self, 'Cancel', f'Stop {os.path.basename(d)}?') == \
                 QtWidgets.QMessageBox.StandardButton.Yes:
             away, m = self.job_machine(d)
@@ -1599,6 +1613,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         meta = runner.read_meta(d) or {}
         state, step, secs = runner.status(d)
+        self.b_cancel.setEnabled(state in ('running', 'queued'))
         html = [f"<h3>{meta.get('name')}</h3>",
                 f"{meta.get('molecule')} {meta.get('formula')}, charge {meta.get('charge')}, "
                 f"multiplicity {meta.get('mult')}<br>start geometry: {meta.get('geometry')}<br>"
@@ -1900,14 +1915,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self.search_manual(word, keyword=True)
 
     # ---- header and launcher ----------------------------------------------------------------------------------
-    def update_header(self, dirs=None):
+    def update_header(self, dirs=None, known=None):
+        """known: the states the list has just worked out, so they are not worked out again here."""
         dirs = runner.jobs(self.s.jobs_dir) if dirs is None else dirs
         m = self.target()
         t = m or self.s
         ver = settings_mod.orca_version(t.orca_dir)
         items = [(f'{m.name}: ' if m else '') + (f'ORCA {ver}' if ver else 'ORCA from its folder' if t.orca_dir else 'ORCA from its commands' if m and m.setup else 'ORCA not found'), f'{t.nprocs} cores, {t.maxcore} MB per core',
                  f'jobs in {self.s.jobs_dir}']
-        states = [runner.status(d)[0] for d in dirs[:30]]
+        states = [(known[d][0] if known and d in known else runner.status(d)[0]) for d in dirs[:30]]
         busy = [f'{states.count(k)} {k}' for k in ('running', 'queued') if k in states]
         if busy:
             items.insert(0, ', '.join(busy))

@@ -9,6 +9,8 @@ import shutil
 import subprocess
 from dataclasses import asdict, dataclass, field
 
+from . import safe
+
 CONFIG = os.path.expanduser('~/.config/manta/settings.json')
 OLD_CONFIG = os.path.expanduser('~/.config/orca-app/settings.json')     # before the app was named Manta
 RAM_SHARE = 0.8           # the manual: ORCA can use more than %MaxCore, so give it only 75-80 % of the physical memory
@@ -64,19 +66,28 @@ class Settings:
         return out
 
     def save(self, path=CONFIG):
+        """Written beside the old file and put in its place at the end: a write cut short leaves the old one whole."""
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, 'w', encoding='utf-8') as f:
+        with open(path + '.tmp', 'w', encoding='utf-8') as f:
             json.dump(asdict(self), f, indent=2)
+        safe.replace(path + '.tmp', path)
 
     @classmethod
     def load(cls, path=CONFIG):
+        """The settings, or None when there are none to read - a file half written by a machine that went off counts
+        as none, so Manta opens on what it detects instead of not opening at all."""
         if not os.path.exists(path) and path == CONFIG and os.path.exists(OLD_CONFIG):
             path = OLD_CONFIG
         if not os.path.exists(path):
             return None
-        with open(path, encoding='utf-8') as f:
-            d = json.load(f)
-        return cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
+        try:
+            with open(path, encoding='utf-8') as f:
+                d = json.load(f)
+            if not isinstance(d, dict):
+                return None
+            return cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
+        except (OSError, ValueError, TypeError):
+            return None
 
 
 def detect_system():

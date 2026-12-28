@@ -462,6 +462,9 @@ class TerminalPage(QtWidgets.QWidget):
         self.own = {}                                       # back, fore, cursor of Your own colours
         self.changed = None                                 # told (scheme, own) when the colours change: the window saves them
         self.colour_menu = QtWidgets.QMenu('Terminal colours', self); self.colour_menu.aboutToShow.connect(self.fill_colours)
+        # filling the menu again from inside an entry's own triggered signal deletes that entry while Qt is still
+        # using it, so Cancel in Your own colours asks for it through this timer, which dies with the page
+        self.refill = QtCore.QTimer(self, singleShot=True, interval=0, timeout=self.fill_colours)
         self.colours = QtWidgets.QPushButton('Colours'); self.colours.setToolTip('The colours of the terminals'); self.colours.setMenu(self.colour_menu)
         row = QtWidgets.QHBoxLayout(); row.addWidget(self.new); row.addStretch(1); row.addWidget(self.colours); lay = QtWidgets.QVBoxLayout(self); lay.setContentsMargins(0, 8, 0, 0); lay.addLayout(row)
         lay.addWidget(self.tabs, 1); lay.addWidget(self.empty, 1); self.tabs.hide()
@@ -533,7 +536,7 @@ class TerminalPage(QtWidgets.QWidget):
         if d.exec():
             self.set_colours(OWN, d.chosen)
         else:
-            self.fill_colours()                             # the tick goes back where it was
+            self.refill.start()                             # the tick goes back where it was, once this signal is over
 
     def close_all(self):
         for i in range(self.tabs.count()):

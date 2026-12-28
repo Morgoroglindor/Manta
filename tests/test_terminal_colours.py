@@ -83,3 +83,19 @@ def test_your_own_colours_warn_when_hard_to_read(win, monkeypatch):
     assert 'hard to read' in d.warn.text()
     d = T.OwnColours({'back': '#000000', 'fore': '#FFFFFF'})
     assert d.warn.text() == ''
+
+
+def test_cancelling_your_own_colours_does_not_destroy_the_menu_entry(win, monkeypatch):
+    """The entry rebuilt the menu from inside its own triggered signal, which deleted the entry while Qt was still
+    using it. The tick still has to go back to the scheme in use."""
+    from PyQt6 import sip
+    monkeypatch.setattr(T.OwnColours, 'exec', lambda self: 0)        # the person presses Cancel
+    menu = win.terminals.colour_menu; menu.aboutToShow.emit()
+    act = next(a for a in menu.actions() if a.text().startswith(T.OWN))
+    act.trigger()
+    assert not sip.isdeleted(act)                                    # not deleted inside its own signal
+    assert T.SCHEME == 'Phosphor'
+    QtWidgets.QApplication.processEvents()
+    menu.aboutToShow.emit()
+    assert next(a for a in menu.actions() if a.text() == 'Phosphor').isChecked()
+    assert not next(a for a in menu.actions() if a.text().startswith(T.OWN)).isChecked()
